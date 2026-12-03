@@ -39,3 +39,4 @@ class provider implements \local_custompages\provider {
     \local_universitydashboard\local\dashboard_page::render();
 }
 }
+

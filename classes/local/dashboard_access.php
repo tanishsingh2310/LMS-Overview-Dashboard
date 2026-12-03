@@ -104,3 +104,4 @@ class dashboard_access {
         return array_values(array_unique($roleids));
     }
 }
+

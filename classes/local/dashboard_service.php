@@ -63,84 +63,181 @@ class dashboard_service
      *
      * @return array
      */
-    public function get_dashboard(): array
-    {
-        $schools = [];
+    
+/**
+ * Return academic years, semesters and school dashboard totals.
+ *
+ * Moodle category structure:
+ * Academic Year (parent = 0)
+ *   Semester (Even Sem / Odd Sem)
+ *     School
+ *
+ * @return array
+ */
+public function get_dashboard(): array {
+    $academicyears = [];
 
-        foreach (self::SCHOOL_MAP as $categoryname => $institution) {
-            $category = $this->get_school_category($categoryname);
+    // Academic years are the top-level Moodle categories.
+    $yearcategories = $this->db->get_records(
+        'course_categories',
+        ['parent' => 0],
+        'name ASC'
+    );
 
-            if (!$category) {
+    foreach ($yearcategories as $yearcategory) {
+
+    // Only process categories named Academic Year...
+    if (strpos(trim($yearcategory->name), 'Academic Year') !== 0) {
+        continue;
+    }
+
+    $semesters = [];
+
+        // Only semesters directly under this academic year.
+        $semestercategories = $this->db->get_records(
+            'course_categories',
+            ['parent' => (int) $yearcategory->id],
+            'name ASC'
+        );
+
+        foreach ($semestercategories as $semestercategory) {
+            $semestername = trim((string) $semestercategory->name);
+
+            // Ignore categories other than Even Sem and Odd Sem.
+            if (!in_array($semestername, ['Even Sem', 'Odd Sem'], true)) {
                 continue;
             }
 
-            $categoryids = $this->get_descendant_category_ids(
-                (int) $category->id
+            $schools = [];
+
+            // Schools must be direct children of the semester.
+            $schoolcategories = $this->db->get_records(
+                'course_categories',
+                ['parent' => (int) $semestercategory->id],
+                'name ASC'
             );
 
-            $courses = $this->get_courses_for_categories($categoryids);
-            $activecourses = 0;
+            foreach (self::SCHOOL_MAP as $categoryname => $institution) {
+                $schoolcategory = null;
 
-            foreach ($courses as $course) {
-                if (empty($course->visible)) {
+                foreach ($schoolcategories as $candidate) {
+                    $candidateName = html_entity_decode(
+                        (string) $candidate->name,
+                        ENT_QUOTES | ENT_HTML5,
+                        'UTF-8'
+                    );
+
+                    $expectedName = html_entity_decode(
+                        $categoryname,
+                        ENT_QUOTES | ENT_HTML5,
+                        'UTF-8'
+                    );
+
+                    if ($candidateName === $expectedName) {
+                        $schoolcategory = $candidate;
+                        break;
+                    }
+                }
+
+                if (!$schoolcategory) {
                     continue;
                 }
 
-                $counts = $this->get_course_people_counts(
-                    (int) $course->id
+                $categoryids = $this->get_descendant_category_ids(
+                    (int) $schoolcategory->id
                 );
 
-                if ($counts['students'] >= 5 && $counts['staff'] >= 1) {
-                    $activecourses++;
+                $courses = $this->get_courses_for_categories($categoryids);
+                $activecourses = 0;
+
+                foreach ($courses as $course) {
+                    if (empty($course->visible)) {
+                        continue;
+                    }
+
+                    $counts = $this->get_course_people_counts(
+                        (int) $course->id
+                    );
+
+                    if (
+                        $counts['students'] >= 5 &&
+                        $counts['staff'] >= 1
+                    ) {
+                        $activecourses++;
+                    }
                 }
+
+                $visiblecourses = array_filter(
+                    $courses,
+                    static fn($course) => !empty($course->visible)
+                );
+
+                $schools[] = [
+                    'id' => (int) $schoolcategory->id,
+                    'categoryId' => (int) $schoolcategory->id,
+                    'semesterId' => (int) $semestercategory->id,
+                    'academicYearId' => (int) $yearcategory->id,
+                    'type' => $institution === 'GSFCU'
+                        ? 'university'
+                        : 'school',
+                    'icon' => match ($institution) {
+                        'GSFCU' => 'university',
+                        'SoICT' => 'monitor',
+                        'SoCEFS' => 'flask',
+                        'SoLS' => 'leaf',
+                        'SoCIS' => 'atom',
+                        'SoM&E' => 'briefcase',
+                        default => 'university',
+                    },
+                    'shortname' => $institution,
+                    'name' => $this->get_school_display_name($institution),
+                    'institution' => $institution,
+                    'courses' => count($visiblecourses),
+                    'activeCourses' => $activecourses,
+                    'students' => $this->count_institution_users(
+                        $institution,
+                        [self::STUDENT_ROLE]
+                    ),
+                    'teachers' => $this->count_institution_users(
+                        $institution,
+                        self::STAFF_ROLES
+                    ),
+                    'visitingFaculty' => $this->count_institution_users(
+                        $institution,
+                        ['visiting']
+                    ),
+                    'labInstructors' => $this->count_institution_users(
+                        $institution,
+                        ['lab']
+                    ),
+                ];
             }
 
-            $visiblecourses = array_filter(
-                $courses,
-                static fn($course) => !empty($course->visible)
-            );
-
-            $schools[] = [
-    'id' => (int) $category->id,
-    'type' => $institution === 'GSFCU' ? 'university' : 'school',
-    'icon' => match ($institution) {
-        'GSFCU' => 'university',
-        'SoICT' => 'monitor',
-        'SoCEFS' => 'flask',
-        'SoLS' => 'leaf',
-        'SoCIS' => 'atom',
-        'SoM&E' => 'briefcase',
-        default => 'university',
-    },
-    'shortname' => $institution,
-    'name' => $this->get_school_display_name($institution),
-    'institution' => $institution,
-                'courses' => count($visiblecourses),
-                'activeCourses' => $activecourses,
-                'students' => $this->count_institution_users(
-                    $institution,
-                    [self::STUDENT_ROLE]
-                ),
-                'teachers' => $this->count_institution_users(
-                    $institution,
-                    self::STAFF_ROLES
-                ),
-                'visitingFaculty' => $this->count_institution_users(
-                    $institution,
-                    ['visiting']
-                ),
-                'labInstructors' => $this->count_institution_users(
-                    $institution,
-                    ['lab']
-                ),
+            $semesters[] = [
+                'id' => (int) $semestercategory->id,
+                'name' => $semestername,
+                'schools' => $schools,
             ];
         }
 
-        return [
-            'schools' => $schools,
-            'generatedAt' => time(),
+        // Do not show unrelated top-level categories.
+        if (!$semesters) {
+            continue;
+        }
+
+        $academicyears[] = [
+            'id' => (int) $yearcategory->id,
+            'name' => format_string($yearcategory->name),
+            'semesters' => $semesters,
         ];
     }
+
+    return [
+        'academicYears' => $academicyears,
+        'generatedAt' => time(),
+    ];
+}
+
 
     /**
      * Return records for a school's selected metric.
@@ -149,26 +246,89 @@ class dashboard_service
      * @param string $metric Metric key.
      * @return array
      */
-    public function get_metric_details(
-        string $school,
-        string $metric
-    ): array {
-        if (!in_array($school, array_values(self::SCHOOL_MAP), true)) {
-            throw new \invalid_parameter_exception('Unknown school.');
-        }
+    
+public function get_metric_details(
+    string $school,
+    string $metric,
+    int $categoryid = 0
+): array {
+    if (!in_array($school, array_values(self::SCHOOL_MAP), true)) {
+        throw new \invalid_parameter_exception('Unknown school.');
+    }
 
-        $category = $this->get_school_category_for_institution($school);
+    if ($categoryid <= 0) {
+        throw new \invalid_parameter_exception(
+            'A valid school category ID is required.'
+        );
+    }
 
-        if (!$category) {
-            throw new \moodle_exception(
-                'invalidrecord',
-                'error',
-                '',
-                'The configured school category was not found.'
-            );
-        }
+    $category = $this->db->get_record(
+        'course_categories',
+        ['id' => $categoryid],
+        '*',
+        IGNORE_MISSING
+    );
 
-        $categoryid = (int) $category->id;
+    if (!$category) {
+        throw new \invalid_parameter_exception(
+            'School category not found.'
+        );
+    }
+
+    // Verify that the category is one of the configured schools.
+    $categoryname = html_entity_decode(
+        (string) $category->name,
+        ENT_QUOTES | ENT_HTML5,
+        'UTF-8'
+    );
+
+    $expectedname = array_search(
+        $school,
+        self::SCHOOL_MAP,
+        true
+    );
+
+    if ($expectedname === false ||
+        $categoryname !== html_entity_decode(
+            $expectedname,
+            ENT_QUOTES | ENT_HTML5,
+            'UTF-8'
+        )) {
+        throw new \invalid_parameter_exception(
+            'School category does not match the selected school.'
+        );
+    }
+
+    // Verify School -> Semester -> Academic Year hierarchy.
+    $semester = $this->db->get_record(
+        'course_categories',
+        ['id' => (int) $category->parent],
+        '*',
+        IGNORE_MISSING
+    );
+
+    if (!$semester ||
+        !in_array($semester->name, ['Even Sem', 'Odd Sem'], true)) {
+        throw new \invalid_parameter_exception(
+            'Invalid semester category.'
+        );
+    }
+
+    $year = $this->db->get_record(
+        'course_categories',
+        ['id' => (int) $semester->parent, 'parent' => 0],
+        '*',
+        IGNORE_MISSING
+    );
+
+    if (!$year) {
+        throw new \invalid_parameter_exception(
+            'Invalid academic year category.'
+        );
+    }
+
+    $categoryid = (int) $category->id;
+
 
         if (in_array($metric, ['courses', 'activeCourses'], true)) {
             $courses = $this->get_courses(
@@ -358,9 +518,43 @@ class dashboard_service
             : [];
 
         foreach ($users as $user) {
-            $category = $this->get_school_category_for_institution(
-                (string) $user->institution
-            );
+            $category = null;
+
+if ($categoryid > 0) {
+    // The selected category is the school category.
+    $selectedcategory = $this->db->get_record(
+        'course_categories',
+        ['id' => $categoryid],
+        '*',
+        IGNORE_MISSING
+    );
+
+    $expectedname = array_search(
+        (string) $user->institution,
+        self::SCHOOL_MAP,
+        true
+    );
+
+    if (
+        $selectedcategory &&
+        $expectedname !== false &&
+        html_entity_decode(
+            (string) $selectedcategory->name,
+            ENT_QUOTES | ENT_HTML5,
+            'UTF-8'
+        ) === html_entity_decode(
+            $expectedname,
+            ENT_QUOTES | ENT_HTML5,
+            'UTF-8'
+        )
+    ) {
+        $category = $selectedcategory;
+    }
+} else {
+    $category = $this->get_school_category_for_institution(
+        (string) $user->institution
+    );
+}
 
             if (!$category) {
                 continue;
@@ -820,22 +1014,54 @@ class dashboard_service
      * @param string $name Category name.
      * @return \stdClass|null
      */
-    private function get_school_category(string $name): ?\stdClass
-{
+    private function get_school_category(string $name): ?\stdClass {
     $name = html_entity_decode(
         $name,
         ENT_QUOTES | ENT_HTML5,
         'UTF-8'
     );
 
-    $category = $this->db->get_record(
+    $years = $this->db->get_records(
         'course_categories',
-        ['name' => $name, 'parent' => 0],
-        '*',
-        IGNORE_MISSING
+        ['parent' => 0],
+        'id ASC'
     );
 
-    return $category ?: null;
+    foreach ($years as $year) {
+        $semesters = $this->db->get_records(
+            'course_categories',
+            ['parent' => (int) $year->id]
+        );
+
+        foreach ($semesters as $semester) {
+            if (!in_array(
+                $semester->name,
+                ['Even Sem', 'Odd Sem'],
+                true
+            )) {
+                continue;
+            }
+
+            $schools = $this->db->get_records(
+                'course_categories',
+                ['parent' => (int) $semester->id]
+            );
+
+            foreach ($schools as $school) {
+                $schoolname = html_entity_decode(
+                    (string) $school->name,
+                    ENT_QUOTES | ENT_HTML5,
+                    'UTF-8'
+                );
+
+                if ($schoolname === $name) {
+                    return $school;
+                }
+            }
+        }
+    }
+
+    return null;
 }
 
     /**
@@ -865,25 +1091,54 @@ class dashboard_service
      *
      * @return array
      */
-    private function get_all_school_category_ids(): array
-    {
-        $ids = [];
+    private function get_all_school_category_ids(): array {
+    $ids = [];
 
-        foreach (array_keys(self::SCHOOL_MAP) as $name) {
-            $category = $this->get_school_category($name);
+    $years = $this->db->get_records(
+        'course_categories',
+        ['parent' => 0]
+    );
 
-            if ($category) {
-                $ids = array_merge(
-                    $ids,
-                    $this->get_descendant_category_ids(
-                        (int) $category->id
-                    )
+    foreach ($years as $year) {
+        $semesters = $this->db->get_records(
+            'course_categories',
+            ['parent' => (int) $year->id]
+        );
+
+        foreach ($semesters as $semester) {
+            if (!in_array(
+                $semester->name,
+                ['Even Sem', 'Odd Sem'],
+                true
+            )) {
+                continue;
+            }
+
+            foreach (self::SCHOOL_MAP as $schoolname => $institution) {
+                $school = $this->db->get_record(
+                    'course_categories',
+                    [
+                        'parent' => (int) $semester->id,
+                        'name' => $schoolname,
+                    ],
+                    '*',
+                    IGNORE_MISSING
                 );
+
+                if ($school) {
+                    $ids = array_merge(
+                        $ids,
+                        $this->get_descendant_category_ids(
+                            (int) $school->id
+                        )
+                    );
+                }
             }
         }
-
-        return array_values(array_unique($ids));
     }
+
+    return array_values(array_unique($ids));
+}
 
     /**
      * Get courses in supplied categories.

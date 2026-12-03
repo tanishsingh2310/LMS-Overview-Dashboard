@@ -1,7 +1,7 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+
+import { useEffect, useState } from "react";
 
 import { getDashboardOverview } from "./api/dashboardApi";
-import { getMetricsForEntity } from "./config/metrics";
 import OverviewPage from "./pages/OverviewPage";
 import EntityDetailsPage from "./pages/EntityDetailsPage";
 import MetricDetailsPage from "./pages/MetricDetailsPage";
@@ -9,10 +9,11 @@ import UserCoursesPage from "./pages/UserCoursesPage";
 import UniversityStaffPage from "./pages/UniversityStaffPage";
 import "./index.css";
 
-const STORAGE_KEY = "universityDashboardNavigation";
-
 export default function App() {
-  const [entities, setEntities] = useState([]);
+  const [academicYears, setAcademicYears] = useState([]);
+  const [selectedYearId, setSelectedYearId] = useState("");
+  const [selectedSemesterId, setSelectedSemesterId] = useState("");
+
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -21,181 +22,81 @@ export default function App() {
   const [selectedUserCourses, setSelectedUserCourses] = useState(null);
   const [selectedStaffType, setSelectedStaffType] = useState(null);
 
-  const isMounted = useRef(false);
-  const navigationRestored = useRef(false);
-
-  const loadOverview = useCallback(async () => {
+  async function loadOverview() {
     setLoading(true);
     setLoadError("");
 
     try {
       const result = await getDashboardOverview();
-      const schools = Array.isArray(result) ? result : result.schools;
+      const years = result.academicYears;
 
-      if (!Array.isArray(schools)) {
-        throw new Error("The Moodle overview response has no schools array.");
-      }
-
-      if (!isMounted.current) return;
-
-      setEntities(schools);
-
-      // Restore saved navigation before enabling state saving.
-      if (!navigationRestored.current) {
-        let saved = null;
-
-        try {
-          const navigationEntry = performance.getEntriesByType("navigation")[0];
-const isBrowserReload = navigationEntry?.type === "reload";
-
-if (isBrowserReload) {
-  saved = JSON.parse(
-    sessionStorage.getItem(STORAGE_KEY) || "null"
-  );
-} else {
-  // A fresh visit to the dashboard should start at Overview.
-  sessionStorage.removeItem(STORAGE_KEY);
-}
-        } catch {
-          sessionStorage.removeItem(STORAGE_KEY);
-        }
-
-        if (saved?.entityId != null) {
-          const entity = schools.find(
-            (item) => String(item.id) === String(saved.entityId)
-          );
-
-          if (entity) {
-            setSelectedEntity(entity);
-
-            if (saved.staffType) {
-              setSelectedStaffType(saved.staffType);
-            } else if (saved.metricKey) {
-              const metrics = getMetricsForEntity(entity);
-              const metric = metrics.find(
-                (item) => item.key === saved.metricKey
-              );
-
-              if (metric) {
-                if (metric.key === "visitingFaculty") {
-                  setSelectedStaffType("visitingFaculty");
-                } else if (metric.key === "labInstructors") {
-                  setSelectedStaffType("labInstructor");
-                } else {
-                  setSelectedMetric(metric);
-                }
-              }
-            }
-          }
-        }
-
-        // Allow saving only after restoration has been attempted.
-        navigationRestored.current = true;
-      }
-    } catch (error) {
-      if (isMounted.current) {
-        setLoadError(
-          error.message || "Unable to load dashboard data."
+      if (!Array.isArray(years)) {
+        throw new Error(
+          "The LearningPlex has no academic years."
         );
       }
-    } finally {
-      if (isMounted.current) {
-        setLoading(false);
-      }
-    }
-  }, []);
 
-  // Load once when the dashboard mounts; no automatic refresh.
+      setAcademicYears(years);
+
+      if (years.length > 0) {
+        const firstYear = years[0];
+        const firstSemester = firstYear.semesters?.[0];
+
+        setSelectedYearId(String(firstYear.id));
+        setSelectedSemesterId(
+          firstSemester ? String(firstSemester.id) : ""
+        );
+      }
+    } catch (error) {
+      setLoadError(
+        error.message || "Unable to load dashboard data."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
   useEffect(() => {
-    isMounted.current = true;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     loadOverview();
+  }, []);
 
-    return () => {
-      isMounted.current = false;
-    };
-  }, [loadOverview]);
-// Clear saved navigation when leaving this dashboard document.
-// A browser reload is handled separately so the current page can restore.
-useEffect(() => {
-  const handlePageShow = (event) => {
-    if (event.persisted) {
-      // The browser restored this page from its back-forward cache.
-      sessionStorage.removeItem(STORAGE_KEY);
+  const selectedYear = academicYears.find(
+    (year) => String(year.id) === selectedYearId
+  );
 
-      setSelectedEntity(null);
-      setSelectedMetric(null);
-      setSelectedUserCourses(null);
-      setSelectedStaffType(null);
-    }
-  };
+  const semesters = selectedYear?.semesters ?? [];
 
-  window.addEventListener("pageshow", handlePageShow);
+  const selectedSemester = semesters.find(
+    (semester) => String(semester.id) === selectedSemesterId
+  );
 
-  return () => {
-    window.removeEventListener("pageshow", handlePageShow);
-  };
-}, []);
-  // Save navigation only after initial restoration has been attempted.
-  // Save the current page only when a dashboard subpage is open.
-useEffect(() => {
-  if (!navigationRestored.current) return;
+  const entities = selectedSemester?.schools ?? [];
 
-  // Overview should not retain an older subpage.
-  if (
-    !selectedEntity &&
-    !selectedMetric &&
-    !selectedUserCourses &&
-    !selectedStaffType
-  ) {
-    sessionStorage.removeItem(STORAGE_KEY);
-    return;
-  }
+  function handleYearChange(event) {
+    const yearId = event.target.value;
 
-  const navigation = {
-    entityId: selectedEntity?.id ?? null,
-    metricKey: selectedMetric?.key ?? null,
-    staffType: selectedStaffType,
-    userId: selectedUserCourses?.user?.id ?? null,
-    userType: selectedUserCourses?.userType ?? null,
-  };
+    setSelectedYearId(yearId);
 
-  try {
-    sessionStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify(navigation)
+    const year = academicYears.find(
+      (item) => String(item.id) === yearId
     );
-  } catch (error) {
-    console.error("Could not save dashboard navigation:", error);
+
+    setSelectedSemesterId(
+      year?.semesters?.[0]
+        ? String(year.semesters[0].id)
+        : ""
+    );
+
+    showOverview();
   }
-}, [
-  selectedEntity,
-  selectedMetric,
-  selectedStaffType,
-  selectedUserCourses,
-]);
 
-  // Scroll to the top when the displayed view changes.
-  const currentViewKey = selectedUserCourses
-    ? `user-courses-${selectedUserCourses.user.id}`
-    : selectedStaffType
-      ? `staff-${selectedStaffType}`
-      : selectedMetric && selectedEntity
-        ? `metric-${selectedEntity.id}-${selectedMetric.key}`
-        : selectedEntity
-          ? `entity-${selectedEntity.id}`
-          : "overview";
-
-  useEffect(() => {
-    window.scrollTo({
-      top: 0,
-      left: 0,
-      behavior: "auto",
-    });
-  }, [currentViewKey]);
+  function handleSemesterChange(event) {
+    setSelectedSemesterId(event.target.value);
+    showOverview();
+  }
 
   function showOverview() {
-    sessionStorage.removeItem(STORAGE_KEY);
     setSelectedEntity(null);
     setSelectedMetric(null);
     setSelectedUserCourses(null);
@@ -249,15 +150,15 @@ useEffect(() => {
   if (loading) {
     return (
       <div className="university-dashboard" role="status">
-        <p>Loading...</p>
+        <p>Loading ...</p>
       </div>
     );
   }
 
-  if (loadError && entities.length === 0) {
+  if (loadError) {
     return (
       <main className="university-dashboard" role="alert">
-        <h1>Unable to load dashboard</h1>
+        <h1>Unable to load</h1>
         <p>{loadError}</p>
         <button type="button" onClick={loadOverview}>
           Retry
@@ -268,17 +169,98 @@ useEffect(() => {
 
   return (
     <div className="university-dashboard">
-      {loadError && (
-        <p role="status">
-          Unable to load dashboard data. Please refresh the page to try again.
-        </p>
+
+      {!selectedEntity && !selectedUserCourses &&
+        !selectedStaffType && (
+        <div className="academic-filter-panel">
+
+          <div className="academic-filter-heading">
+            <div className="academic-filter-icon">
+              <span>▦</span>
+            </div>
+
+            <div>
+              <h2>Academic Overview</h2>
+            </div>
+          </div>
+
+          <div className="academic-filter-controls">
+
+            <div className="academic-filter-field">
+              <label htmlFor="academic-year">
+                Academic Year
+              </label>
+
+              <select
+                id="academic-year"
+                value={selectedYearId}
+                onChange={handleYearChange}
+              >
+                {academicYears.map((year) => (
+                  <option key={year.id} value={year.id}>
+                    {year.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="academic-filter-field">
+              <label htmlFor="academic-semester">
+                Semester
+              </label>
+
+              <select
+                id="academic-semester"
+                value={selectedSemesterId}
+                onChange={handleSemesterChange}
+                disabled={!semesters.length}
+              >
+                {semesters.map((semester) => (
+                  <option
+                    key={semester.id}
+                    value={semester.id}
+                  >
+                    {semester.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+          </div>
+
+          <div className="academic-selection-info">
+            <span className="selection-dot" />
+            <strong>
+              {selectedYear?.name || "No academic year"}
+            </strong>
+            {" · "}
+            <strong>
+              {selectedSemester?.name || "No semester"}
+            </strong>
+          </div>
+
+        </div>
       )}
 
       {!selectedEntity ? (
-        <OverviewPage
-          entities={entities}
-          onSelect={showEntityDetails}
-        />
+        selectedUserCourses ? (
+          <UserCoursesPage
+            user={selectedUserCourses.user}
+            userType={selectedUserCourses.userType}
+            onBack={() => setSelectedUserCourses(null)}
+          />
+        ) : selectedStaffType ? (
+          <UniversityStaffPage
+            staffType={selectedStaffType}
+            entities={entities}
+            onBack={() => setSelectedStaffType(null)}
+          />
+        ) : (
+          <OverviewPage
+            entities={entities}
+            onSelect={showEntityDetails}
+          />
+        )
       ) : selectedUserCourses ? (
         <UserCoursesPage
           user={selectedUserCourses.user}
@@ -293,7 +275,7 @@ useEffect(() => {
         />
       ) : selectedMetric ? (
         <MetricDetailsPage
-          key={`${selectedEntity.shortname}-${selectedMetric.key}`}
+          key={`${selectedEntity.id}-${selectedMetric.key}`}
           entity={selectedEntity}
           metric={selectedMetric}
           onBack={backToEntityDetails}
@@ -307,6 +289,7 @@ useEffect(() => {
           onMetricSelect={showMetricDetails}
         />
       )}
+
     </div>
   );
 }

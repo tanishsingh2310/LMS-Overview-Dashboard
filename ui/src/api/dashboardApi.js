@@ -57,8 +57,12 @@ export function getDashboardOverview() {
   return request("overview");
 }
 
-export function getMetricDetails(school, metric) {
-  return request("metric_details", { school, metric });
+export function getMetricDetails(school, metric, categoryid) {
+  return request("metric_details", {
+    school,
+    metric,
+    categoryid,
+  });
 }
 
 export async function getStudentCourses(userId) {

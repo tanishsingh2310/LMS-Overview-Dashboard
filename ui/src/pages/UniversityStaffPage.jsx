@@ -127,7 +127,7 @@ if (failedSchools.length > 0) {
       } catch (error) {
         if (!cancelled) {
           setStaffError(
-            getErrorMessage(error, "Unable to load...")
+            getErrorMessage(error, "Unable to load staff from Moodle.")
           );
         }
       } finally {
@@ -494,8 +494,6 @@ if (failedSchools.length > 0) {
                             <a
                               className="go-to-course-link"
                               href={`/course/view.php?id=${course.id}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
                             >
                               Open course →
                             </a>
@@ -610,7 +608,7 @@ if (failedSchools.length > 0) {
 
               <div className="table-results-summary">
                 {loadingStaff
-                  ? "Loading…"
+                  ? "Loading staff…"
                   : `Showing ${
                       filteredStaff.length
                         ? (safeDirectoryPage - 1) * PAGE_SIZE + 1
@@ -618,7 +616,7 @@ if (failedSchools.length > 0) {
                     }–${Math.min(
                       safeDirectoryPage * PAGE_SIZE,
                       filteredStaff.length
-                    )} of ${filteredStaff.length} records`}
+                    )} of ${filteredStaff.length} staff members`}
               </div>
 
               <div className="course-table-wrapper">
@@ -681,7 +679,7 @@ if (failedSchools.length > 0) {
                     {loadingStaff ? (
                       <tr>
                         <td colSpan={7} className="table-empty-state">
-                          Loading...
+                          Loading staff from Moodle…
                         </td>
                       </tr>
                     ) : (
@@ -714,7 +712,7 @@ if (failedSchools.length > 0) {
                     {!loadingStaff && visibleStaff.length === 0 && (
                       <tr>
                         <td colSpan={7} className="table-empty-state">
-                          No record found.
+                          No staff found.
                         </td>
                       </tr>
                     )}

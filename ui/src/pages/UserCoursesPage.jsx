@@ -129,7 +129,7 @@ export default function UserCoursesPage({ user, userType, onBack }) {
           <ArrowLeft size={18} aria-hidden="true" />
           Back
         </button>
-        <p>Loading...</p>
+        <p>Loading courses from Moodle…</p>
       </main>
     );
   }
@@ -404,13 +404,11 @@ export default function UserCoursesPage({ user, userType, onBack }) {
 
                 <td>
                   <a
-                              className="go-to-course-link"
-                              href={`/course/view.php?id=${course.id}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              Open course →
-                            </a>
+                    className="go-to-course-link"
+                    href={`/course/view.php?id=${course.id}`}
+                  >
+                    Open course →
+                  </a>
                 </td>
               </tr>
             ))}

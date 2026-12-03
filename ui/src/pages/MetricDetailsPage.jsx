@@ -53,9 +53,10 @@ export default function MetricDetailsPage({
 
       try {
         const result = await getMetricDetails(
-          entity.shortname,
-          metricKey
-        );
+  entity.shortname,
+  metricKey,
+  entity.categoryId
+);
 
         if (cancelled) return;
 
@@ -92,11 +93,12 @@ export default function MetricDetailsPage({
       cancelled = true;
     };
   }, [
-    entity.shortname,
-    metricKey,
-    isCourseMetric,
-    isUserMetric,
-  ]);
+  entity.shortname,
+  entity.categoryId,
+  metricKey,
+  isCourseMetric,
+  isUserMetric,
+]);
 
   const entityCourses = useMemo(() => {
     return liveCourses.filter((course) => {
@@ -317,7 +319,7 @@ export default function MetricDetailsPage({
       {showRecordsTable ? (
         <>
           {dataLoading ? (
-            <p role="status">Loading...</p>
+            <p role="status">Loading live Moodle records…</p>
           ) : dataError ? (
             <section className="staff-entry-panel" role="alert">
               <p>{dataError}</p>
@@ -617,16 +619,12 @@ export default function MetricDetailsPage({
                             <td>{formatNumber(item.studentCount)}</td>
                             <td>{item.categoryPath || "—"}</td>
                             <td>
-                              
-<a
-  className="go-to-course-link"
-  href={`/course/view.php?id=${encodeURIComponent(item.id)}`}
-  target="_blank"
-  rel="noopener noreferrer"
->
-  Open course →
-</a>
-
+                              <a
+                                className="go-to-course-link"
+                                href={`/course/view.php?id=${encodeURIComponent(item.id)}`}
+                              >
+                                Open course →
+                              </a>
                             </td>
                           </tr>
                         );

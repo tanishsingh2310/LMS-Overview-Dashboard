@@ -23,39 +23,48 @@ try {
             $data = $service->get_dashboard();
             break;
 
-        case 'metric_details':
-            $school = required_param('school', PARAM_ALPHANUMEXT);
-            $metric = required_param('metric', PARAM_ALPHANUMEXT);
+        
+case 'metric_details':
+    $school = required_param('school', PARAM_RAW_TRIMMED);
+    $metric = required_param('metric', PARAM_ALPHANUMEXT);
+    $categoryid = required_param('categoryid', PARAM_INT);
 
-            $allowedmetrics = [
-                'courses',
-                'activeCourses',
-                'students',
-                'teachers',
-                'visitingFaculty',
-                'labInstructors',
-            ];
+    $allowedschools = [
+        'GSFCU',
+        'SoICT',
+        'SoCEFS',
+        'SoLS',
+        'SoCIS',
+        'SoM&E',
+    ];
 
-            if (!in_array($metric, $allowedmetrics, true)) {
-                throw new \invalid_parameter_exception(
-                    'Unsupported dashboard metric.'
-                );
-            }
+    if (!in_array($school, $allowedschools, true)) {
+        throw new \invalid_parameter_exception(
+            'Unsupported school.'
+        );
+    }
 
-            $data = $service->get_metric_details($school, $metric);
-            break;
+    $allowedmetrics = [
+        'courses',
+        'activeCourses',
+        'students',
+        'teachers',
+        'visitingFaculty',
+        'labInstructors',
+    ];
 
-        case 'courses':
-            $categoryid = optional_param('categoryid', 0, PARAM_INT);
-            $activeonly = optional_param('activeonly', 0, PARAM_BOOL);
+    if (!in_array($metric, $allowedmetrics, true)) {
+        throw new \invalid_parameter_exception(
+            'Unsupported dashboard metric.'
+        );
+    }
 
-            $data = [
-                'courses' => $service->get_courses(
-                    $categoryid,
-                    $activeonly
-                ),
-            ];
-            break;
+    $data = $service->get_metric_details(
+        $school,
+        $metric,
+        $categoryid
+    );
+    break;
 
         case 'students':
             $categoryid = optional_param('categoryid', 0, PARAM_INT);
