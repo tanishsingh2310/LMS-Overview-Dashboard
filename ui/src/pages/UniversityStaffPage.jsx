@@ -66,9 +66,10 @@ export default function UniversityStaffPage({
   schoolList.map(async (entity) => {
     try {
       return await getMetricDetails(
-        entity.shortname,
-        normalizedStaffType
-      );
+  entity.shortname,
+  normalizedStaffType,
+  entity.categoryId ?? entity.id
+);
     } catch (error) {
       console.error(
         `Failed to load ${normalizedStaffType} for ${entity.shortname}:`,
