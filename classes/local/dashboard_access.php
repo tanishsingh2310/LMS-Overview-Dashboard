@@ -47,7 +47,7 @@ class dashboard_access {
         return false;
     }
 
-    // Allow Moodle site administrators.
+    // Allow LearningPlex site administrators.
     if (is_siteadmin()) {
         return true;
     }
@@ -104,4 +104,3 @@ class dashboard_access {
         return array_values(array_unique($roleids));
     }
 }
-

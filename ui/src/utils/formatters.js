@@ -4,7 +4,7 @@ function parseDate(value) {
     return null;
   }
 
-  // Moodle timestamps are Unix seconds; JavaScript uses milliseconds.
+  // LearningPlex timestamps are Unix seconds; JavaScript uses milliseconds.
   if (typeof value === "number" ||
       (typeof value === "string" && /^\d+$/.test(value))) {
     const timestamp = Number(value);
@@ -56,4 +56,3 @@ export function formatDate(value) {
 export function getFullName(user) {
   return user?.fullname || user?.name || "Unknown user";
 }
-

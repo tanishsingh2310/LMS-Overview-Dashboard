@@ -1,7 +1,7 @@
-
-import { useEffect, useState } from "react";
-
-import { getDashboardOverview } from "./api/dashboardApi";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CalendarDays, GraduationCap, Layers3 } from "lucide-react";
+import { getView, readRoute, routeOf, routeKey, writeRoute } from "./api/dashboardApi";
+import { getMetricsForEntity } from "./config/metrics";
 import OverviewPage from "./pages/OverviewPage";
 import EntityDetailsPage from "./pages/EntityDetailsPage";
 import MetricDetailsPage from "./pages/MetricDetailsPage";
@@ -9,287 +9,152 @@ import UserCoursesPage from "./pages/UserCoursesPage";
 import UniversityStaffPage from "./pages/UniversityStaffPage";
 import "./index.css";
 
-export default function App() {
-  const [academicYears, setAcademicYears] = useState([]);
-  const [selectedYearId, setSelectedYearId] = useState("");
-  const [selectedSemesterId, setSelectedSemesterId] = useState("");
+export default function App({ initial }) {
+  const [view, setView] = useState(initial);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState(null);
+  const request = useRef(null);
+  const panel = useRef(null);
 
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
-
-  const [selectedEntity, setSelectedEntity] = useState(null);
-  const [selectedMetric, setSelectedMetric] = useState(null);
-  const [selectedUserCourses, setSelectedUserCourses] = useState(null);
-  const [selectedStaffType, setSelectedStaffType] = useState(null);
-
-  async function loadOverview() {
-    setLoading(true);
-    setLoadError("");
-
+  const navigate = useCallback(async (route, mode = "push") => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setPending(true);
+    setError(null);
     try {
-      const result = await getDashboardOverview();
-      const years = result.academicYears;
-
-      if (!Array.isArray(years)) {
-        throw new Error(
-          "The LearningPlex has no academic years."
-        );
+      const next = await getView(route, mode === "pop" ? null : view, controller.signal);
+      if (controller.signal.aborted) return;
+      writeRoute(next, mode === "pop" ? "replace" : mode);
+      setView(next);
+      if (mode !== "pop" && (view.categoryid || next.categoryid)) {
+        panel.current?.focus({ preventScroll: true });
+        if (panel.current?.getBoundingClientRect().top < 0) {
+          panel.current.scrollIntoView({ block: "start" });
+        }
       }
-
-      setAcademicYears(years);
-
-      if (years.length > 0) {
-        const firstYear = years[0];
-        const firstSemester = firstYear.semesters?.[0];
-
-        setSelectedYearId(String(firstYear.id));
-        setSelectedSemesterId(
-          firstSemester ? String(firstSemester.id) : ""
-        );
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError({ message: err.message, route, mode });
       }
-    } catch (error) {
-      setLoadError(
-        error.message || "Unable to load dashboard data."
-      );
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setPending(false);
     }
-  }
+  }, [view]);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    loadOverview();
-  }, []);
+    function restore() {
+      if (window.history.state?.lpRoute) navigate(readRoute(), "pop");
+    }
+    window.addEventListener("popstate", restore);
+    return () => {
+      request.current?.abort();
+      window.removeEventListener("popstate", restore);
+    };
+  }, [navigate]);
 
-  const selectedYear = academicYears.find(
-    (year) => String(year.id) === selectedYearId
-  );
+  const { academicYears, schools, categoryid, metric, userid } = view;
+  const year = academicYears.find((y) => y.id === view.yearid);
+  const terms = year?.semesters ?? [];
+  const term = terms.find((s) => s.id === view.semesterid);
+  const entity = schools.find((s) => s.categoryId === categoryid);
+  const route = routeOf(view);
 
-  const semesters = selectedYear?.semesters ?? [];
+  const restoreFailed = error?.mode === "pop";
 
-  const selectedSemester = semesters.find(
-    (semester) => String(semester.id) === selectedSemesterId
-  );
-
-  const entities = selectedSemester?.schools ?? [];
-
-  function handleYearChange(event) {
-    const yearId = event.target.value;
-
-    setSelectedYearId(yearId);
-
-    const year = academicYears.find(
-      (item) => String(item.id) === yearId
-    );
-
-    setSelectedSemesterId(
-      year?.semesters?.[0]
-        ? String(year.semesters[0].id)
-        : ""
-    );
-
-    showOverview();
+  function changeTerm(yearid, semesterid) {
+    navigate({ yearid, semesterid, categoryid: 0, metric: "", userid: 0 }, "replace");
   }
 
-  function handleSemesterChange(event) {
-    setSelectedSemesterId(event.target.value);
-    showOverview();
-  }
-
-  function showOverview() {
-    setSelectedEntity(null);
-    setSelectedMetric(null);
-    setSelectedUserCourses(null);
-    setSelectedStaffType(null);
-  }
-
-  function showEntityDetails(entity) {
-    setSelectedEntity(entity);
-    setSelectedMetric(null);
-    setSelectedUserCourses(null);
-    setSelectedStaffType(null);
-  }
-
-  function showMetricDetails(entity, metric) {
-    setSelectedEntity(entity);
-    setSelectedUserCourses(null);
-
-    if (
-      metric.key === "visitingFaculty" ||
-      metric.key === "labInstructors"
-    ) {
-      setSelectedMetric(null);
-      setSelectedStaffType(
-        metric.key === "visitingFaculty"
-          ? "visitingFaculty"
-          : "labInstructor"
-      );
+  function goBack() {
+    if (window.history.state?.lpChild) {
+      window.history.back();
       return;
     }
-
-    setSelectedMetric(metric);
-    setSelectedStaffType(null);
+    const parent = userid ? { userid: 0 } : metric ? { metric: "" } : { categoryid: 0 };
+    navigate({ ...route, ...parent }, "replace");
   }
 
-  function showUserCourses(user, userType) {
-    setSelectedUserCourses({ user, userType });
-    setSelectedStaffType(null);
-  }
-
-  function showUniversityStaff(staffType) {
-    setSelectedStaffType(staffType);
-    setSelectedUserCourses(null);
-  }
-
-  function backToEntityDetails() {
-    setSelectedMetric(null);
-    setSelectedUserCourses(null);
-    setSelectedStaffType(null);
-  }
-
-  if (loading) {
-    return (
-      <div className="university-dashboard" role="status">
-        <p>Loading ...</p>
-      </div>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <main className="university-dashboard" role="alert">
-        <h1>Unable to load</h1>
-        <p>{loadError}</p>
-        <button type="button" onClick={loadOverview}>
-          Retry
-        </button>
-      </main>
-    );
+  function openUser(person) {
+    navigate({ ...route, userid: person.id });
   }
 
   return (
-    <div className="university-dashboard">
-
-      {!selectedEntity && !selectedUserCourses &&
-        !selectedStaffType && (
-        <div className="academic-filter-panel">
-
-          <div className="academic-filter-heading">
-            <div className="academic-filter-icon">
-              <span>▦</span>
-            </div>
-
-            <div>
-              <h2>Academic Overview</h2>
-            </div>
-          </div>
-
-          <div className="academic-filter-controls">
-
-            <div className="academic-filter-field">
-              <label htmlFor="academic-year">
-                Academic Year
-              </label>
-
-              <select
-                id="academic-year"
-                value={selectedYearId}
-                onChange={handleYearChange}
-              >
-                {academicYears.map((year) => (
-                  <option key={year.id} value={year.id}>
-                    {year.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="academic-filter-field">
-              <label htmlFor="academic-semester">
-                Semester
-              </label>
-
-              <select
-                id="academic-semester"
-                value={selectedSemesterId}
-                onChange={handleSemesterChange}
-                disabled={!semesters.length}
-              >
-                {semesters.map((semester) => (
-                  <option
-                    key={semester.id}
-                    value={semester.id}
-                  >
-                    {semester.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-          </div>
-
-          <div className="academic-selection-info">
-            <span className="selection-dot" />
-            <strong>
-              {selectedYear?.name || "No academic year"}
-            </strong>
-            {" · "}
-            <strong>
-              {selectedSemester?.name || "No semester"}
-            </strong>
-          </div>
-
+    <div className="university-dashboard" ref={panel} tabIndex={-1}>
+      {!restoreFailed && (entity ? (
+        <div className="lp-period">
+          <CalendarDays size={16} aria-hidden="true" />
+          {year.name}<span aria-hidden="true">/</span>{term.name}
+          <span aria-hidden="true">/</span>{entity.shortname}
         </div>
-      )}
-
-      {!selectedEntity ? (
-        selectedUserCourses ? (
-          <UserCoursesPage
-            user={selectedUserCourses.user}
-            userType={selectedUserCourses.userType}
-            onBack={() => setSelectedUserCourses(null)}
-          />
-        ) : selectedStaffType ? (
-          <UniversityStaffPage
-            staffType={selectedStaffType}
-            entities={entities}
-            onBack={() => setSelectedStaffType(null)}
-          />
-        ) : (
-          <OverviewPage
-            entities={entities}
-            onSelect={showEntityDetails}
-          />
-        )
-      ) : selectedUserCourses ? (
-        <UserCoursesPage
-          user={selectedUserCourses.user}
-          userType={selectedUserCourses.userType}
-          onBack={() => setSelectedUserCourses(null)}
-        />
-      ) : selectedStaffType ? (
-        <UniversityStaffPage
-          staffType={selectedStaffType}
-          entities={entities}
-          onBack={() => setSelectedStaffType(null)}
-        />
-      ) : selectedMetric ? (
-        <MetricDetailsPage
-          key={`${selectedEntity.id}-${selectedMetric.key}`}
-          entity={selectedEntity}
-          metric={selectedMetric}
-          onBack={backToEntityDetails}
-          onUserCoursesSelect={showUserCourses}
-          onUniversityStaffSelect={showUniversityStaff}
-        />
       ) : (
-        <EntityDetailsPage
-          entity={selectedEntity}
-          onBack={showOverview}
-          onMetricSelect={showMetricDetails}
-        />
-      )}
-
+        <section className="academic-filter-panel" aria-label="Academic period">
+          <div className="academic-filter-heading">
+            <div className="academic-filter-icon"><GraduationCap size={26} aria-hidden="true" /></div>
+            <h2>Academic Overview</h2>
+          </div>
+          <div className="academic-filter-controls">
+            <div className="academic-filter-field">
+              <label htmlFor="academic-year"><CalendarDays size={15} aria-hidden="true" /> Academic Year</label>
+              <select id="academic-year" value={view.yearid} disabled={!year || pending}
+                onChange={(event) => {
+                  const next = academicYears.find((item) => item.id === Number(event.target.value));
+                  const nextTerm = next.semesters.find((item) => item.name === term.name) ?? next.semesters[0];
+                  changeTerm(next.id, nextTerm.id);
+                }}>
+                {!year && <option value="0">No academic years</option>}
+                {academicYears.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            </div>
+            <div className="academic-filter-field">
+              <label htmlFor="academic-semester"><Layers3 size={15} aria-hidden="true" /> Semester</label>
+              <select id="academic-semester" value={view.semesterid} disabled={!term || pending}
+                onChange={(event) => changeTerm(year.id, Number(event.target.value))}>
+                {!term && <option value="0">No semesters</option>}
+                {terms.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </select>
+            </div>
+          </div>
+        </section>
+      ))}
+      {pending && <div role="status" className="lp-progress"><span className="sr-only">Updating report</span></div>}
+      {view.notice && <p role="status" className="lp-notice">{view.notice}</p>}
+      {error && <div role="alert" className="lp-notice">
+        <span>{error.message}</span>
+        {restoreFailed && <button type="button" className="reset-filters-button"
+          onClick={() => changeTerm(view.yearid, view.semesterid)}>Academic Overview</button>}
+        <button type="button" className="primary-link-button"
+          onClick={() => navigate(error.route, error.mode)}>Retry</button>
+      </div>}
+      <div key={routeKey(view)} inert={pending} aria-busy={pending}>
+        {!restoreFailed && (
+          <DashboardContent view={view} entity={entity} navigate={navigate} goBack={goBack} openUser={openUser} />
+        )}
+      </div>
     </div>
   );
+}
+
+function DashboardContent({ view, entity, navigate, goBack, openUser }) {
+  const { schools, metric, userid, records } = view;
+  const route = routeOf(view);
+  if (!entity) {
+    return <OverviewPage entities={schools}
+      onSelect={(school) => navigate({ ...route, categoryid: school.categoryId })} />;
+  }
+  if (!metric) {
+    return <EntityDetailsPage entity={entity} onBack={goBack}
+      onMetricSelect={(_, item) => navigate({ ...route, metric: item.key })} />;
+  }
+  if (metric === "visitingFaculty" || metric === "labInstructors") {
+    return <UniversityStaffPage staffType={metric} records={records}
+      onUserSelect={openUser} onBack={goBack} />;
+  }
+  if (userid) {
+    return <UserCoursesPage user={records.user} courses={records.courses}
+      userType={metric === "students" ? "student" : "teacher"} onBack={goBack} />;
+  }
+  return <MetricDetailsPage entity={entity} records={records}
+    metric={getMetricsForEntity(entity).find((item) => item.key === metric)}
+    onBack={goBack} onUserCoursesSelect={openUser} />;
 }

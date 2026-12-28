@@ -1,10 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
+import useTableValue from "../utils/useTableValue";
 import { ArrowLeft, RotateCcw, Search } from "lucide-react";
-
-import {
-  getStudentCourses,
-  getTeacherCourses,
-} from "../api/dashboardApi";
 
 import { formatDateTime, formatNumber } from "../utils/formatters";
 import StatusBadge from "../components/StatusBadge";
@@ -13,53 +9,13 @@ import { sortRowsBy } from "../utils/sorting";
 
 const PAGE_SIZE = 10;
 
-export default function UserCoursesPage({ user, userType, onBack }) {
-  const [courses, setCourses] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
-  const [search, setSearch] = useState("");
-  const [currentPage, setCurrentPage] = useState(1);
-  const [sortKey, setSortKey] = useState("fullname");
-  const [sortDirection, setSortDirection] = useState("asc");
+export default function UserCoursesPage({ user, userType, courses, onBack }) {
+  const [search, setSearch] = useTableValue("search", "");
+  const [currentPage, setCurrentPage] = useTableValue("currentPage", 1);
+  const [sortKey, setSortKey] = useTableValue("sortKey", "fullname");
+  const [sortDirection, setSortDirection] = useTableValue("sortDirection", "asc");
 
   const isStudent = userType === "student";
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function loadCourses() {
-      setLoading(true);
-      setLoadError("");
-
-      try {
-        if (!user?.id) {
-          throw new Error("A valid Moodle user ID is required.");
-        }
-
-        const result = isStudent
-          ? await getStudentCourses(user.id)
-          : await getTeacherCourses(user.id);
-
-        if (!cancelled) {
-          setCourses(Array.isArray(result) ? result : []);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setLoadError(error.message || "Unable to load courses.");
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    }
-
-    loadCourses();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [user?.id, isStudent]);
 
   const filteredCourses = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -116,51 +72,6 @@ export default function UserCoursesPage({ user, userType, onBack }) {
     setSortKey("fullname");
     setSortDirection("asc");
     setCurrentPage(1);
-  }
-
-  if (loading) {
-    return (
-      <main className="metric-details-page" role="status">
-        <button
-          type="button"
-          className="back-button"
-          onClick={onBack}
-        >
-          <ArrowLeft size={18} aria-hidden="true" />
-          Back
-        </button>
-        <p>Loading courses from Moodle…</p>
-      </main>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <main className="metric-details-page" role="alert">
-        <button
-          type="button"
-          className="back-button"
-          onClick={onBack}
-        >
-          <ArrowLeft size={18} aria-hidden="true" />
-          Back
-        </button>
-        <h1>Unable to load courses</h1>
-        <p>{loadError}</p>
-        <button
-          type="button"
-          onClick={() => {
-            setCourses([]);
-            setLoadError("");
-            setLoading(true);
-            // Trigger the effect by remounting this page from its parent if needed.
-            window.location.reload();
-          }}
-        >
-          Retry
-        </button>
-      </main>
-    );
   }
 
   return (
@@ -405,7 +316,7 @@ export default function UserCoursesPage({ user, userType, onBack }) {
                 <td>
                   <a
                     className="go-to-course-link"
-                    href={`/course/view.php?id=${course.id}`}
+                    href={course.url}
                   >
                     Open course →
                   </a>
@@ -430,7 +341,7 @@ export default function UserCoursesPage({ user, userType, onBack }) {
             type="button"
             className="pagination-button"
             onClick={() =>
-              setCurrentPage((page) => Math.max(1, page - 1))
+              setCurrentPage((page) => Math.max(1, Math.min(page, totalPages) - 1))
             }
             disabled={safePage <= 1}
           >

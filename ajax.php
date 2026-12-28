@@ -11,151 +11,62 @@ header('Pragma: no-cache');
 
 try {
     \local_universitydashboard\local\dashboard_access::require_access();
-
     require_sesskey();
 
     $action = required_param('action', PARAM_ALPHANUMEXT);
-
-    $service = new \local_universitydashboard\local\dashboard_service();
+    $yearid = required_param('yearid', PARAM_INT);
+    $semesterid = required_param('semesterid', PARAM_INT);
+    if ($yearid < 1 || $semesterid < 1) {
+        throw new \invalid_parameter_exception('The academic year and semester are required.');
+    }
+    $service = new \local_universitydashboard\local\dashboard_service($yearid, $semesterid);
+    $categoryid = optional_param('categoryid', 0, PARAM_INT);
 
     switch ($action) {
         case 'overview':
-            $data = $service->get_dashboard();
+            $data = $service->get_view(
+                $categoryid, optional_param('metric', '', PARAM_ALPHANUMEXT), optional_param('userid', 0, PARAM_INT)
+            );
             break;
 
-        
-case 'metric_details':
-    $school = required_param('school', PARAM_RAW_TRIMMED);
-    $metric = required_param('metric', PARAM_ALPHANUMEXT);
-    $categoryid = required_param('categoryid', PARAM_INT);
-
-    $allowedschools = [
-        'GSFCU',
-        'SoICT',
-        'SoCEFS',
-        'SoLS',
-        'SoCIS',
-        'SoM&E',
-    ];
-
-    if (!in_array($school, $allowedschools, true)) {
-        throw new \invalid_parameter_exception(
-            'Unsupported school.'
-        );
-    }
-
-    $allowedmetrics = [
-        'courses',
-        'activeCourses',
-        'students',
-        'teachers',
-        'visitingFaculty',
-        'labInstructors',
-    ];
-
-    if (!in_array($metric, $allowedmetrics, true)) {
-        throw new \invalid_parameter_exception(
-            'Unsupported dashboard metric.'
-        );
-    }
-
-    $data = $service->get_metric_details(
-        $school,
-        $metric,
-        $categoryid
-    );
-    break;
+        case 'metric_details':
+            $data = $service->get_metric_details(
+                required_param('school', PARAM_RAW_TRIMMED),
+                required_param('metric', PARAM_ALPHANUMEXT),
+                $categoryid
+            );
+            break;
 
         case 'students':
-            $categoryid = optional_param('categoryid', 0, PARAM_INT);
-
-            $data = [
-                'users' => $service->get_people(
-                    'students',
-                    $categoryid
-                ),
-            ];
-            break;
-
         case 'staff':
-            $categoryid = optional_param('categoryid', 0, PARAM_INT);
-
-            $data = [
-                'users' => $service->get_people(
-                    'staff',
-                    $categoryid
-                ),
-            ];
+            $data = ['users' => $service->get_people($action, $categoryid, 0, true)];
             break;
 
         case 'student_courses':
-            $userid = required_param('userid', PARAM_INT);
-
-            if ($userid <= 0) {
-                throw new \invalid_parameter_exception(
-                    'A valid user ID is required.'
-                );
-            }
-
-            $data = [
-                'courses' => $service->get_student_courses($userid),
-            ];
-            break;
-
         case 'staff_courses':
-            $userid = required_param('userid', PARAM_INT);
-
-            if ($userid <= 0) {
-                throw new \invalid_parameter_exception(
-                    'A valid user ID is required.'
-                );
+            $metric = required_param('metric', PARAM_ALPHANUMEXT);
+            if (($action === 'student_courses') !== ($metric === 'students')) {
+                throw new \invalid_parameter_exception('Invalid profile type.');
             }
-
-            $data = [
-                'courses' => $service->get_teacher_courses($userid),
-            ];
+            $data = $service->get_profile($categoryid, $metric, required_param('userid', PARAM_INT));
             break;
 
         default:
-            throw new \invalid_parameter_exception(
-                'Unsupported dashboard action.'
-            );
+            throw new \invalid_parameter_exception('Unsupported dashboard action.');
     }
-
-    echo json_encode([
-        'success' => true,
-        'data' => $data,
-    ], JSON_THROW_ON_ERROR);
-
+    echo json_encode(['success' => true, 'data' => $data], JSON_THROW_ON_ERROR);
 } catch (\invalid_parameter_exception $e) {
     http_response_code(400);
-
     echo json_encode([
         'success' => false,
-        'message' => 'Invalid dashboard request.',
+        'message' => 'This selection is no longer available in LearningPlex. Refresh to see the latest records.',
     ]);
-
 } catch (\required_capability_exception $e) {
     http_response_code(403);
-
-    echo json_encode([
-        'success' => false,
-        'message' => 'You do not have permission to access this dashboard.',
-    ]);
-
+    echo json_encode(['success' => false, 'message' => 'You do not have permission to access this dashboard.']);
 } catch (\Throwable $e) {
-    // Log details for administrators without exposing them to the browser.
-    debugging(
-        'University Dashboard AJAX error: ' . $e->getMessage(),
-        DEBUG_DEVELOPER
-    );
-
+    debugging('LearningPlex dashboard error: ' . $e->getMessage(), DEBUG_DEVELOPER);
     http_response_code(500);
-
-    echo json_encode([
-        'success' => false,
-        'message' => 'Unable to load dashboard data. Check the Moodle logs.',
-    ]);
+    echo json_encode(['success' => false, 'message' => 'LearningPlex could not retrieve this report. Please try again.']);
 }
-
 exit;

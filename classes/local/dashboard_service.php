@@ -4,17 +4,11 @@ namespace local_universitydashboard\local;
 defined('MOODLE_INTERNAL') || die();
 
 /**
- * Read-only data service for the University Dashboard.
- *
- * User classifications are based exclusively on system-level role
- * assignments. Course enrollment counts include active enrollments only.
+ * LearningPlex reports for a validated academic year and semester.
+ * Course statistics are term-specific. People directories are institution-wide.
  */
-class dashboard_service
-{
-    /** @var \moodle_database */
-    private $db;
-
-    /** Moodle top-level category name => institution profile value. */
+class dashboard_service {
+    /** Course category name => institution profile value. */
     private const SCHOOL_MAP = [
         'GSFC University' => 'GSFCU',
         'SoICT (Erstwhile SoT)' => 'SoICT',
@@ -24,1255 +18,472 @@ class dashboard_service
         'SoM&E' => 'SoM&E',
     ];
 
-    private const STUDENT_ROLE = 'students';
-    private function get_school_display_name(string $institution): string
-{
-    return match ($institution) {
+    private const SCHOOL_NAMES = [
         'SoICT' => 'School of Information and Communication Technology',
         'SoCEFS' => 'School of Chemical Engineering and Fire Safety',
         'SoLS' => 'School of Life Sciences',
         'SoCIS' => 'School of Chemical and Industrial Sciences',
         'SoM&E' => 'School of Management and Entrepreneurship',
         'GSFCU' => 'GSFC University',
-        default => $institution,
-    };
-}
-
-    private const STAFF_ROLES = [
-        'faculty',
-        'visiting',
-        'lab',
     ];
 
-    /**
- * Course IDs excluded from student and staff summaries.
- * These courses still count toward university course totals.
- */
-/**
- * Check whether a course is excluded from student/staff summaries.
- */
+    private const ICONS = [
+        'GSFCU' => 'university', 'SoICT' => 'monitor', 'SoCEFS' => 'flask',
+        'SoLS' => 'leaf', 'SoCIS' => 'atom', 'SoM&E' => 'briefcase',
+    ];
 
-    public function __construct()
-    {
+    private const ROLES = [
+        'students' => 'students', 'teachers' => 'faculty',
+        'visitingFaculty' => 'visiting', 'labInstructors' => 'lab',
+    ];
+
+    private const STAFF = ['faculty', 'visiting', 'lab'];
+    private const TUTORIAL = 'LearningPlex Tutorials';
+    private $db;
+    private array $categories;
+    private array $years = [];
+    private int $yearid = 0;
+    private int $semesterid = 0;
+    private array $schools = [];
+    private array $roots = [];
+    private array $paths = [];
+    private ?array $counts = null;
+
+    /** Only an initial overview can default to the first available term. */
+    public function __construct(int $yearid = 0, int $semesterid = 0) {
         global $DB;
         $this->db = $DB;
-    }
-
-    /**
-     * Return the dashboard overview totals.
-     *
-     * @return array
-     */
-    
-/**
- * Return academic years, semesters and school dashboard totals.
- *
- * Moodle category structure:
- * Academic Year (parent = 0)
- *   Semester (Even Sem / Odd Sem)
- *     School
- *
- * @return array
- */
-public function get_dashboard(): array {
-    $academicyears = [];
-
-    // Academic years are the top-level Moodle categories.
-    $yearcategories = $this->db->get_records(
-        'course_categories',
-        ['parent' => 0],
-        'name ASC'
-    );
-
-    foreach ($yearcategories as $yearcategory) {
-
-    // Only process categories named Academic Year...
-    if (strpos(trim($yearcategory->name), 'Academic Year') !== 0) {
-        continue;
-    }
-
-    $semesters = [];
-
-        // Only semesters directly under this academic year.
-        $semestercategories = $this->db->get_records(
-            'course_categories',
-            ['parent' => (int) $yearcategory->id],
-            'name ASC'
-        );
-
-        foreach ($semestercategories as $semestercategory) {
-            $semestername = trim((string) $semestercategory->name);
-
-            // Ignore categories other than Even Sem and Odd Sem.
-            if (!in_array($semestername, ['Even Sem', 'Odd Sem'], true)) {
-                continue;
-            }
-
-            $schools = [];
-
-            // Schools must be direct children of the semester.
-            $schoolcategories = $this->db->get_records(
-                'course_categories',
-                ['parent' => (int) $semestercategory->id],
-                'name ASC'
-            );
-
-            foreach (self::SCHOOL_MAP as $categoryname => $institution) {
-                $schoolcategory = null;
-
-                foreach ($schoolcategories as $candidate) {
-                    $candidateName = html_entity_decode(
-                        (string) $candidate->name,
-                        ENT_QUOTES | ENT_HTML5,
-                        'UTF-8'
-                    );
-
-                    $expectedName = html_entity_decode(
-                        $categoryname,
-                        ENT_QUOTES | ENT_HTML5,
-                        'UTF-8'
-                    );
-
-                    if ($candidateName === $expectedName) {
-                        $schoolcategory = $candidate;
-                        break;
-                    }
-                }
-
-                if (!$schoolcategory) {
-                    continue;
-                }
-
-                $categoryids = $this->get_descendant_category_ids(
-                    (int) $schoolcategory->id
-                );
-
-                $courses = $this->get_courses_for_categories($categoryids);
-                $activecourses = 0;
-
-                foreach ($courses as $course) {
-                    if (empty($course->visible)) {
-                        continue;
-                    }
-
-                    $counts = $this->get_course_people_counts(
-                        (int) $course->id
-                    );
-
-                    if (
-                        $counts['students'] >= 5 &&
-                        $counts['staff'] >= 1
-                    ) {
-                        $activecourses++;
-                    }
-                }
-
-                $visiblecourses = array_filter(
-                    $courses,
-                    static fn($course) => !empty($course->visible)
-                );
-
-                $schools[] = [
-                    'id' => (int) $schoolcategory->id,
-                    'categoryId' => (int) $schoolcategory->id,
-                    'semesterId' => (int) $semestercategory->id,
-                    'academicYearId' => (int) $yearcategory->id,
-                    'type' => $institution === 'GSFCU'
-                        ? 'university'
-                        : 'school',
-                    'icon' => match ($institution) {
-                        'GSFCU' => 'university',
-                        'SoICT' => 'monitor',
-                        'SoCEFS' => 'flask',
-                        'SoLS' => 'leaf',
-                        'SoCIS' => 'atom',
-                        'SoM&E' => 'briefcase',
-                        default => 'university',
-                    },
-                    'shortname' => $institution,
-                    'name' => $this->get_school_display_name($institution),
-                    'institution' => $institution,
-                    'courses' => count($visiblecourses),
-                    'activeCourses' => $activecourses,
-                    'students' => $this->count_institution_users(
-                        $institution,
-                        [self::STUDENT_ROLE]
-                    ),
-                    'teachers' => $this->count_institution_users(
-                        $institution,
-                        self::STAFF_ROLES
-                    ),
-                    'visitingFaculty' => $this->count_institution_users(
-                        $institution,
-                        ['visiting']
-                    ),
-                    'labInstructors' => $this->count_institution_users(
-                        $institution,
-                        ['lab']
-                    ),
-                ];
-            }
-
-            $semesters[] = [
-                'id' => (int) $semestercategory->id,
-                'name' => $semestername,
-                'schools' => $schools,
-            ];
-        }
-
-        // Do not show unrelated top-level categories.
-        if (!$semesters) {
-            continue;
-        }
-
-        $academicyears[] = [
-            'id' => (int) $yearcategory->id,
-            'name' => format_string($yearcategory->name),
-            'semesters' => $semesters,
-        ];
-    }
-
-    return [
-        'academicYears' => $academicyears,
-        'generatedAt' => time(),
-    ];
-}
-
-
-    /**
-     * Return records for a school's selected metric.
-     *
-     * @param string $school Institution profile value.
-     * @param string $metric Metric key.
-     * @return array
-     */
-    
-public function get_metric_details(
-    string $school,
-    string $metric,
-    int $categoryid = 0
-): array {
-    if (!in_array($school, array_values(self::SCHOOL_MAP), true)) {
-        throw new \invalid_parameter_exception('Unknown school.');
-    }
-
-    if ($categoryid <= 0) {
-        throw new \invalid_parameter_exception(
-            'A valid school category ID is required.'
-        );
-    }
-
-    $category = $this->db->get_record(
-        'course_categories',
-        ['id' => $categoryid],
-        '*',
-        IGNORE_MISSING
-    );
-
-    if (!$category) {
-        throw new \invalid_parameter_exception(
-            'School category not found.'
-        );
-    }
-
-    // Verify that the category is one of the configured schools.
-    $categoryname = html_entity_decode(
-        (string) $category->name,
-        ENT_QUOTES | ENT_HTML5,
-        'UTF-8'
-    );
-
-    $expectedname = array_search(
-        $school,
-        self::SCHOOL_MAP,
-        true
-    );
-
-    if ($expectedname === false ||
-        $categoryname !== html_entity_decode(
-            $expectedname,
-            ENT_QUOTES | ENT_HTML5,
-            'UTF-8'
-        )) {
-        throw new \invalid_parameter_exception(
-            'School category does not match the selected school.'
-        );
-    }
-
-    // Verify School -> Semester -> Academic Year hierarchy.
-    $semester = $this->db->get_record(
-        'course_categories',
-        ['id' => (int) $category->parent],
-        '*',
-        IGNORE_MISSING
-    );
-
-    if (!$semester ||
-        !in_array($semester->name, ['Even Sem', 'Odd Sem'], true)) {
-        throw new \invalid_parameter_exception(
-            'Invalid semester category.'
-        );
-    }
-
-    $year = $this->db->get_record(
-        'course_categories',
-        ['id' => (int) $semester->parent, 'parent' => 0],
-        '*',
-        IGNORE_MISSING
-    );
-
-    if (!$year) {
-        throw new \invalid_parameter_exception(
-            'Invalid academic year category.'
-        );
-    }
-
-    $categoryid = (int) $category->id;
-
-
-        if (in_array($metric, ['courses', 'activeCourses'], true)) {
-            $courses = $this->get_courses(
-                $categoryid,
-                $metric === 'activeCourses'
-            );
-
-            $rows = [];
-
-            foreach ($courses as $course) {
-                $courseid = (int) $course['id'];
-
-                $rows[] = [
-                    'id' => $courseid,
-                    'fullname' => $course['fullname'],
-                    'shortname' => $course['shortname'],
-                    'categoryPath' => $course['category'],
-                    'studentCount' => $course['students'],
-                    'teachers' => $this->get_course_staff_names($courseid),
-                    'activities' => $this->get_course_activity_breakdown(
-                        $courseid
-                    ),
-                    'visible' => $course['visible'],
-                    'lastAccess' => null,
-                    'url' => $course['url'],
-                ];
-            }
-
-            return [
-                'courses' => $rows,
-                'users' => [],
-            ];
-        }
-
-        $peopletype = match ($metric) {
-            'students' => 'students',
-            'teachers' => 'faculty',
-            'visitingFaculty' => 'visiting',
-            'labInstructors' => 'lab',
-            default => throw new \invalid_parameter_exception(
-                'Unsupported dashboard metric.'
-            ),
-        };
-
-        $people = $this->get_people($peopletype, $categoryid);
-        $users = [];
-
-        foreach ($people as $person) {
-            $users[] = [
-                'id' => $person['id'],
-                'username' => $person['username'],
-                'enrollmentNo' => $person['enrollmentNo'],
-                'fullname' => $person['fullname'],
-                'email' => $person['email'],
-                'department' => $person['department'],
-                'institution' => $person['institution'],
-                'idnumber' => $person['batchOrDesignation'],
-                'designation' => $person['designation'],
-                'courseCount' => $person['courses'],
-                'online' => $person['status'] === 'Online',
-                'lastAccess' => $person['lastaccessraw'] > 0
-                    ? $person['lastaccessraw']
-                    : null,
-            ];
-        }
-
-        return [
-            'courses' => [],
-            'users' => $users,
-        ];
-    }
-
-    /**
-     * List courses belonging to configured school categories.
-     *
-     * The teachers field is a staff count in this internal response.
-     * Metric details separately return the actual teacher-name array.
-     *
-     * @param int $categoryid Root category ID; zero means all schools.
-     * @param bool $activeonly Return only active courses.
-     * @return array
-     */
-    public function get_courses(
-        int $categoryid = 0,
-        bool $activeonly = false
-    ): array {
-        $categoryids = $categoryid > 0
-            ? $this->get_descendant_category_ids($categoryid)
-            : $this->get_all_school_category_ids();
-
-        if (!$categoryids) {
-            return [];
-        }
-
-        $courses = $this->get_courses_for_categories($categoryids);
-        $rows = [];
-
-        foreach ($courses as $course) {
-            $counts = $this->get_course_people_counts(
-                (int) $course->id
-            );
-
-            $visible = (bool) $course->visible;
-            $isactive = $visible
-                && $counts['students'] >= 5
-                && $counts['staff'] >= 1;
-
-            if (!$visible) {
-                continue;
-            }
-
-            if ($activeonly && !$isactive) {
-                continue;
-            }
-
-            $rows[] = [
-                'id' => (int) $course->id,
-                'fullname' => format_string($course->fullname),
-                'shortname' => (string) $course->shortname,
-                'teachers' => $counts['staff'],
-                'students' => $counts['students'],
-                'active' => $isactive,
-                'visible' => $visible,
-                'category' => $this->get_category_path(
-                    (int) $course->category
-                ),
-                'categoryid' => (int) $course->category,
-                'url' => (new \moodle_url('/course/view.php', [
-                    'id' => $course->id,
-                ]))->out(false),
-            ];
-        }
-
-        return $rows;
-    }
-
-    /**
-     * Return users with the configured system-level role.
-     *
-     * @param string $type User type or role group.
-     * @param int $categoryid Optional school category ID.
-     * @return array
-     */
-    public function get_people(
-        string $type,
-        int $categoryid = 0
-    ): array {
-        global $CFG;
-
-        $roleshortnames = $this->normalise_people_type($type);
-        $roleids = $this->get_role_ids($roleshortnames);
-
-        if (!$roleids) {
-            return [];
-        }
-
-        [$rolesql, $roleparams] = $this->db->get_in_or_equal(
-            $roleids,
-            SQL_PARAMS_NAMED,
-            'personrole'
-        );
-
-        $sql = "SELECT DISTINCT
-                       u.id, u.username, u.firstname, u.lastname,
-                       u.email, u.department, u.idnumber,
-                       u.institution, u.lastaccess
-                  FROM {user} u
-                  JOIN {role_assignments} ra ON ra.userid = u.id
-                  JOIN {context} ctx ON ctx.id = ra.contextid
-                 WHERE ctx.contextlevel = :systemcontext
-                   AND ra.roleid $rolesql
-                   AND u.deleted = 0
-                   AND u.suspended = 0
-                   AND u.id <> :guestid
-              ORDER BY u.lastname ASC, u.firstname ASC";
-
-        $params = [
-            'systemcontext' => CONTEXT_SYSTEM,
-            'guestid' => (int) $CFG->siteguest,
-        ] + $roleparams;
-
-        $users = $this->db->get_records_sql($sql, $params);
-        $rows = [];
-
-        $descendants = $categoryid > 0
-            ? $this->get_descendant_category_ids($categoryid)
-            : [];
-
-        foreach ($users as $user) {
-            $category = null;
-
-if ($categoryid > 0) {
-    // The selected category is the school category.
-    $selectedcategory = $this->db->get_record(
-        'course_categories',
-        ['id' => $categoryid],
-        '*',
-        IGNORE_MISSING
-    );
-
-    $expectedname = array_search(
-        (string) $user->institution,
-        self::SCHOOL_MAP,
-        true
-    );
-
-    if (
-        $selectedcategory &&
-        $expectedname !== false &&
-        html_entity_decode(
-            (string) $selectedcategory->name,
-            ENT_QUOTES | ENT_HTML5,
-            'UTF-8'
-        ) === html_entity_decode(
-            $expectedname,
-            ENT_QUOTES | ENT_HTML5,
-            'UTF-8'
-        )
-    ) {
-        $category = $selectedcategory;
-    }
-} else {
-    $category = $this->get_school_category_for_institution(
-        (string) $user->institution
-    );
-}
-
-            if (!$category) {
-                continue;
-            }
-
-            if (
-                $categoryid > 0
-                && !in_array((int) $category->id, $descendants, true)
-            ) {
-                continue;
-            }
-
-            $isstudent = in_array(
-                self::STUDENT_ROLE,
-                $roleshortnames,
-                true
-            );
-
-            $rows[] = [
-                'id' => (int) $user->id,
-                'username' => (string) $user->username,
-                'enrollmentNo' => $isstudent
-                    ? (string) $user->username
-                    : '',
-                'fullname' => fullname($user),
-                'email' => (string) $user->email,
-                'department' => (string) $user->department,
-                'batch' => $isstudent
-                    ? (string) $user->idnumber
-                    : '',
-                'designation' => !$isstudent
-                    ? (string) $user->idnumber
-                    : '',
-                'batchOrDesignation' => (string) $user->idnumber,
-                'institution' => (string) $user->institution,
-                'school' => (string) $category->name,
-                'courses' => $this->count_user_enrolled_courses(
-                    (int) $user->id
-                ),
-                'status' => $this->online_status(
-                    (int) $user->lastaccess
-                ),
-                'lastaccess' => $this->format_lastaccess(
-                    (int) $user->lastaccess
-                ),
-                'lastaccessraw' => (int) $user->lastaccess,
-            ];
-        }
-
-        return $rows;
-    }
-
-    /**
-     * Return active enrolled courses for a student.
-     *
-     * @param int $userid User ID.
-     * @return array
-     */
-    public function get_student_courses(int $userid): array
-    {
-        $this->require_system_role($userid, [self::STUDENT_ROLE]);
-
-        $courses = $this->get_user_enrolled_courses($userid);
-        $rows = [];
-
-        foreach ($courses as $course) {
-            $lastaccess = (int) ($course->timeaccess ?? 0);
-
-            $rows[] = [
-                'id' => (int) $course->id,
-                'fullname' => format_string($course->fullname),
-                'shortname' => (string) $course->shortname,
-                'categoryPath' => $this->get_category_path(
-                    (int) $course->category
-                ),
-                'teachers' => $this->get_course_staff_names(
-                    (int) $course->id
-                ),
-                'lastAccess' => $lastaccess > 0 ? $lastaccess : null,
-                'lastaccess' => $this->format_lastaccess($lastaccess),
-                'lastaccessraw' => $lastaccess,
-                'visible' => true,
-                'url' => (new \moodle_url('/course/view.php', [
-                    'id' => $course->id,
-                ]))->out(false),
-            ];
-        }
-
-        return $rows;
-    }
-
-    /**
-     * Return active enrolled courses for a system-level staff user.
-     *
-     * @param int $userid User ID.
-     * @return array
-     */
-    public function get_teacher_courses(int $userid): array
-    {
-        $this->require_system_role($userid, self::STAFF_ROLES);
-
-        $courses = $this->get_user_enrolled_courses($userid);
-        $rows = [];
-
-        foreach ($courses as $course) {
-            $courseid = (int) $course->id;
-            $counts = $this->get_course_people_counts($courseid);
-            $breakdown = $this->get_course_activity_breakdown($courseid);
-            $lastaccess = (int) ($course->timeaccess ?? 0);
-
-            $rows[] = [
-                'id' => $courseid,
-                'fullname' => format_string($course->fullname),
-                'shortname' => (string) $course->shortname,
-                'categoryPath' => $this->get_category_path(
-                    (int) $course->category
-                ),
-                'activities' => $breakdown,
-                'activitiesResources' => array_sum($breakdown),
-                'breakdown' => $breakdown,
-                'studentCount' => $counts['students'],
-                'students' => $counts['students'],
-                'lastAccess' => $lastaccess > 0 ? $lastaccess : null,
-                'lastaccess' => $this->format_lastaccess($lastaccess),
-                'lastaccessraw' => $lastaccess,
-                'visible' => true,
-                'url' => (new \moodle_url('/course/view.php', [
-                    'id' => $courseid,
-                ]))->out(false),
-            ];
-        }
-
-        return $rows;
-    }
-
-    /**
-     * Count visible, non-deleted course modules by module type.
-     *
-     * These are module-instance counts, not student completion counts.
-     *
-     * @param int $courseid Course ID.
-     * @return array Module names mapped to counts.
-     */
-    private function get_course_activity_breakdown(int $courseid): array
-    {
-        $sql = "SELECT m.name AS modulename, COUNT(cm.id) AS modulecount
-                  FROM {course_modules} cm
-                  JOIN {modules} m ON m.id = cm.module
-                 WHERE cm.course = :courseid
-                   AND cm.visible = 1
-                   AND cm.deletioninprogress = 0
-                 GROUP BY m.name
-              ORDER BY m.name ASC";
-
-        $records = $this->db->get_records_sql($sql, [
-            'courseid' => $courseid,
-        ]);
-
-        $breakdown = [];
-
-        foreach ($records as $record) {
-            $breakdown[(string) $record->modulename] =
-                (int) $record->modulecount;
-        }
-
-        return $breakdown;
-    }
-
-    /**
-     * Count distinct enrolled users matching supplied system roles.
-     *
-     * @param int $courseid Course ID.
-     * @return array
-     */
-    private function get_course_people_counts(int $courseid): array
-    {
-        return [
-            'students' => count($this->get_course_enrolled_user_ids(
-                $courseid,
-                [self::STUDENT_ROLE]
-            )),
-            'staff' => count($this->get_course_enrolled_user_ids(
-                $courseid,
-                self::STAFF_ROLES
-            )),
-        ];
-    }
-
-    /**
-     * Get actively enrolled user IDs matching system-level roles.
-     *
-     * @param int $courseid Course ID.
-     * @param array $shortnames Role shortnames.
-     * @return array
-     */
-    private function get_course_enrolled_user_ids(
-        int $courseid,
-        array $shortnames
-    ): array {
-        global $CFG;
-
-        $roleids = $this->get_role_ids($shortnames);
-
-        if (!$roleids) {
-            return [];
-        }
-
-        [$rolesql, $roleparams] = $this->db->get_in_or_equal(
-            $roleids,
-            SQL_PARAMS_NAMED,
-            'enrolledrole'
-        );
-
-        $sql = "SELECT DISTINCT u.id
-                  FROM {user} u
-                  JOIN {user_enrolments} ue ON ue.userid = u.id
-                  JOIN {enrol} e ON e.id = ue.enrolid
-                  JOIN {role_assignments} ra ON ra.userid = u.id
-                  JOIN {context} ctx ON ctx.id = ra.contextid
-                 WHERE e.courseid = :courseid
-                   AND e.status = 0
-                   AND ue.status = 0
-                   AND ctx.contextlevel = :systemcontext
-                   AND ra.roleid $rolesql
-                   AND u.deleted = 0
-                   AND u.suspended = 0
-                   AND u.id <> :guestid";
-
-        $params = [
-            'courseid' => $courseid,
-            'systemcontext' => CONTEXT_SYSTEM,
-            'guestid' => (int) $CFG->siteguest,
-        ] + $roleparams;
-
-        $records = $this->db->get_records_sql($sql, $params);
-
-        return array_map('intval', array_keys($records));
-    }
-
-    /**
-     * Count system-role users belonging to an institution.
-     *
-     * @param string $institution Institution profile value.
-     * @param array $shortnames Role shortnames.
-     * @return int
-     */
-    private function count_institution_users(
-        string $institution,
-        array $shortnames
-    ): int {
-        global $CFG;
-
-        $roleids = $this->get_role_ids($shortnames);
-
-        if (!$roleids) {
-            return 0;
-        }
-
-        [$rolesql, $roleparams] = $this->db->get_in_or_equal(
-            $roleids,
-            SQL_PARAMS_NAMED,
-            'institutionrole'
-        );
-
-        $sql = "SELECT COUNT(DISTINCT u.id)
-                  FROM {user} u
-                  JOIN {role_assignments} ra ON ra.userid = u.id
-                  JOIN {context} ctx ON ctx.id = ra.contextid
-                 WHERE ctx.contextlevel = :systemcontext
-                   AND ra.roleid $rolesql
-                   AND u.institution = :institution
-                   AND u.deleted = 0
-                   AND u.suspended = 0
-                   AND u.id <> :guestid";
-
-        return (int) $this->db->count_records_sql($sql, [
-            'systemcontext' => CONTEXT_SYSTEM,
-            'institution' => $institution,
-            'guestid' => (int) $CFG->siteguest,
-        ] + $roleparams);
-    }
-
-    /**
-     * Get active, visible enrolled courses for a user.
-     *
-     * @param int $userid User ID.
-     * @return array
-     */
-    private function get_user_enrolled_courses(int $userid): array
-{
-    $excludedcoursename = 'LearningPlex Tutorials';
-
-    $sql = "SELECT DISTINCT c.id, c.fullname, c.shortname,
-                   c.category, c.visible, ula.timeaccess
-              FROM {course} c
-              JOIN {enrol} e ON e.courseid = c.id
-              JOIN {user_enrolments} ue ON ue.enrolid = e.id
-              LEFT JOIN {user_lastaccess} ula
-                ON ula.userid = ue.userid AND ula.courseid = c.id
-             WHERE ue.userid = :userid
-               AND ue.status = 0
-               AND e.status = 0
-               AND c.id <> :sitecourse
-               AND c.visible = 1
-               AND c.fullname <> :excludedcoursename
-          ORDER BY c.fullname ASC, c.id ASC";
-
-    return array_values($this->db->get_records_sql($sql, [
-        'userid' => $userid,
-        'sitecourse' => SITEID,
-        'excludedcoursename' => $excludedcoursename,
-    ]));
-}
-
-    /**
-     * Count active enrolled courses for a user.
-     *
-     * @param int $userid User ID.
-     * @return int
-     */
-    private function count_user_enrolled_courses(int $userid): int
-    {
-        return count($this->get_user_enrolled_courses($userid));
-    }
-
-    /**
-     * Return names of system-role staff actively enrolled in a course.
-     *
-     * @param int $courseid Course ID.
-     * @return array
-     */
-    private function get_course_staff_names(int $courseid): array
-    {
-        $ids = $this->get_course_enrolled_user_ids(
-            $courseid,
-            self::STAFF_ROLES
-        );
-
-        if (!$ids) {
-            return [];
-        }
-
-        [$insql, $params] = $this->db->get_in_or_equal(
-            $ids,
-            SQL_PARAMS_NAMED,
-            'staffname'
-        );
-
-        $users = $this->db->get_records_select(
-            'user',
-            "id $insql AND deleted = 0 AND suspended = 0",
-            $params,
-            'lastname ASC, firstname ASC'
-        );
-
-        $names = [];
-
-        foreach ($users as $user) {
-            $names[] = fullname($user);
-        }
-
-        return $names;
-    }
-
-    /**
-     * Resolve role shortnames to IDs.
-     *
-     * @param array $shortnames Role shortnames.
-     * @return array
-     */
-    private function get_role_ids(array $shortnames): array
-    {
-        if (!$shortnames) {
-            return [];
-        }
-
-        [$insql, $params] = $this->db->get_in_or_equal(
-            $shortnames,
-            SQL_PARAMS_NAMED,
-            'roleshortname'
-        );
-
-        $records = $this->db->get_records_select(
-            'role',
-            "shortname $insql",
-            $params,
-            '',
-            'id'
-        );
-
-        return array_map('intval', array_keys($records));
-    }
-
-    /**
-     * Ensure a user has a required system-level role.
-     *
-     * @param int $userid User ID.
-     * @param array $shortnames Allowed role shortnames.
-     */
-    private function require_system_role(
-        int $userid,
-        array $shortnames
-    ): void {
-        $roleids = $this->get_role_ids($shortnames);
-
-        if (!$roleids) {
-            throw new \moodle_exception('invaliduser');
-        }
-
-        [$rolesql, $params] = $this->db->get_in_or_equal(
-            $roleids,
-            SQL_PARAMS_NAMED,
-            'requiredrole'
-        );
-
-        $exists = $this->db->record_exists_sql(
-            "SELECT 1
-               FROM {role_assignments} ra
-               JOIN {context} ctx ON ctx.id = ra.contextid
-              WHERE ra.userid = :userid
-                AND ctx.contextlevel = :systemcontext
-                AND ra.roleid $rolesql",
-            [
-                'userid' => $userid,
-                'systemcontext' => CONTEXT_SYSTEM,
-            ] + $params
-        );
-
-        if (!$exists) {
-            throw new \moodle_exception('invaliduser');
-        }
-    }
-
-    /**
-     * Normalise user types to configured role shortnames.
-     *
-     * @param string $type User type or metric key.
-     * @return array
-     */
-    private function normalise_people_type(string $type): array
-    {
-        return match ($type) {
-            'student', 'students' => [self::STUDENT_ROLE],
-            'teacher', 'teachers', 'faculty' => ['faculty'],
-            'visiting', 'visitingFaculty' => ['visiting'],
-            'lab', 'labInstructors' => ['lab'],
-            'staff' => self::STAFF_ROLES,
-            default => throw new \invalid_parameter_exception(
-                'Unsupported dashboard people type.'
-            ),
-        };
-    }
-
-    /**
-     * Find a configured top-level school category.
-     *
-     * @param string $name Category name.
-     * @return \stdClass|null
-     */
-    private function get_school_category(string $name): ?\stdClass {
-    $name = html_entity_decode(
-        $name,
-        ENT_QUOTES | ENT_HTML5,
-        'UTF-8'
-    );
-
-    $years = $this->db->get_records(
-        'course_categories',
-        ['parent' => 0],
-        'id ASC'
-    );
-
-    foreach ($years as $year) {
-        $semesters = $this->db->get_records(
-            'course_categories',
-            ['parent' => (int) $year->id]
-        );
-
-        foreach ($semesters as $semester) {
-            if (!in_array(
-                $semester->name,
-                ['Even Sem', 'Odd Sem'],
-                true
-            )) {
-                continue;
-            }
-
-            $schools = $this->db->get_records(
-                'course_categories',
-                ['parent' => (int) $semester->id]
-            );
-
-            foreach ($schools as $school) {
-                $schoolname = html_entity_decode(
-                    (string) $school->name,
-                    ENT_QUOTES | ENT_HTML5,
-                    'UTF-8'
-                );
-
-                if ($schoolname === $name) {
-                    return $school;
-                }
-            }
-        }
-    }
-
-    return null;
-}
-
-    /**
-     * Find the category for an institution profile value.
-     *
-     * @param string $institution Institution value.
-     * @return \stdClass|null
-     */
-    private function get_school_category_for_institution(
-        string $institution
-    ): ?\stdClass {
-        $categoryname = array_search(
-            $institution,
-            self::SCHOOL_MAP,
-            true
-        );
-
-        if ($categoryname === false) {
-            return null;
-        }
-
-        return $this->get_school_category($categoryname);
-    }
-
-    /**
-     * Get all category IDs belonging to configured schools.
-     *
-     * @return array
-     */
-    private function get_all_school_category_ids(): array {
-    $ids = [];
-
-    $years = $this->db->get_records(
-        'course_categories',
-        ['parent' => 0]
-    );
-
-    foreach ($years as $year) {
-        $semesters = $this->db->get_records(
-            'course_categories',
-            ['parent' => (int) $year->id]
-        );
-
-        foreach ($semesters as $semester) {
-            if (!in_array(
-                $semester->name,
-                ['Even Sem', 'Odd Sem'],
-                true
-            )) {
-                continue;
-            }
-
-            foreach (self::SCHOOL_MAP as $schoolname => $institution) {
-                $school = $this->db->get_record(
-                    'course_categories',
-                    [
-                        'parent' => (int) $semester->id,
-                        'name' => $schoolname,
-                    ],
-                    '*',
-                    IGNORE_MISSING
-                );
-
-                if ($school) {
-                    $ids = array_merge(
-                        $ids,
-                        $this->get_descendant_category_ids(
-                            (int) $school->id
-                        )
-                    );
-                }
-            }
-        }
-    }
-
-    return array_values(array_unique($ids));
-}
-
-    /**
-     * Get courses in supplied categories.
-     *
-     * @param array $categoryids Category IDs.
-     * @return array
-     */
-    private function get_courses_for_categories(
-        array $categoryids
-    ): array {
-        if (!$categoryids) {
-            return [];
-        }
-
-        [$insql, $params] = $this->db->get_in_or_equal(
-            $categoryids,
-            SQL_PARAMS_NAMED,
-            'coursecategory'
-        );
-
-        return array_values($this->db->get_records_select(
-            'course',
-            "category $insql AND id <> :sitecourse",
-            $params + ['sitecourse' => SITEID],
-            'fullname ASC, id ASC'
-        ));
-    }
-
-    /**
-     * Get a category and all its descendants.
-     *
-     * @param int $rootid Root category ID.
-     * @return array
-     */
-    private function get_descendant_category_ids(int $rootid): array
-    {
-        $categories = $this->db->get_records(
-            'course_categories',
-            [],
-            'id ASC',
-            'id, parent'
-        );
-
+        $this->categories = $DB->get_records('course_categories', [], 'name ASC, id ASC', 'id, parent, name');
         $children = [];
-
-        foreach ($categories as $category) {
-            $children[(int) $category->parent][] = (int) $category->id;
+        foreach ($this->categories as $row) {
+            $children[(int)$row->parent][] = $row;
         }
 
-        $result = [$rootid];
-        $queue = [$rootid];
-
-        while ($queue) {
-            $parentid = array_shift($queue);
-
-            foreach ($children[$parentid] ?? [] as $childid) {
-                if (!in_array($childid, $result, true)) {
-                    $result[] = $childid;
-                    $queue[] = $childid;
+        foreach ($children[0] ?? [] as $year) {
+            $name = self::plain($year->name);
+            if (!preg_match('/^Academic Year\b/i', $name)) {
+                continue;
+            }
+            $terms = [];
+            foreach ($children[$year->id] ?? [] as $term) {
+                $label = self::plain($term->name);
+                if (in_array($label, ['Odd Sem', 'Even Sem'], true)) {
+                    $terms[] = ['id' => (int)$term->id, 'name' => $label];
                 }
+            }
+            if ($terms) {
+                $this->years[] = ['id' => (int)$year->id, 'name' => $name, 'semesters' => $terms];
             }
         }
 
-        return $result;
-    }
-
-    /**
-     * Build the category breadcrumb path.
-     *
-     * @param int $categoryid Category ID.
-     * @return string
-     */
-    private function get_category_path(int $categoryid): string
-    {
-        $parts = [];
-        $currentid = $categoryid;
-
-        while ($currentid > 0) {
-            $category = $this->db->get_record(
-                'course_categories',
-                ['id' => $currentid],
-                'id, name, parent',
-                IGNORE_MISSING
-            );
-
-            if (!$category) {
+        if (!$yearid && !$semesterid && !$this->years) {
+            return;
+        }
+        if (!$yearid && !$semesterid) {
+            $yearid = $this->years[0]['id'];
+            $semesterid = $this->years[0]['semesters'][0]['id'];
+        }
+        foreach ($this->years as $year) {
+            if ($year['id'] === $yearid && in_array($semesterid, array_column($year['semesters'], 'id'), true)) {
+                $this->yearid = $yearid;
+                $this->semesterid = $semesterid;
                 break;
             }
-
-            array_unshift(
-    $parts,
-    html_entity_decode(
-        format_string($category->name),
-        ENT_QUOTES | ENT_HTML5,
-        'UTF-8'
-    )
-);
-            $currentid = (int) $category->parent;
+        }
+        if (!$this->semesterid) {
+            throw new \invalid_parameter_exception('Invalid academic year or semester.');
         }
 
-        return implode(' / ', $parts);
+        $byname = [];
+        foreach ($children[$semesterid] ?? [] as $child) {
+            $byname[self::plain($child->name)] ??= (int)$child->id;
+        }
+        foreach (self::SCHOOL_MAP as $name => $code) {
+            $id = $byname[$name] ?? $byname[$code] ?? null;
+            if (!$id) {
+                continue;
+            }
+            $this->schools[$id] = $code;
+            $stack = [$id];
+            while ($stack) {
+                $current = array_pop($stack);
+                if (isset($this->roots[$current])) {
+                    continue;
+                }
+                $this->roots[$current] = $id;
+                foreach ($children[$current] ?? [] as $child) {
+                    $stack[] = (int)$child->id;
+                }
+            }
+        }
+    }
+
+    private static function plain(string $name): string {
+        return trim(html_entity_decode($name, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+    }
+
+    private function school(int $categoryid): string {
+        if (!isset($this->schools[$categoryid])) {
+            throw new \invalid_parameter_exception('School outside the selected semester.');
+        }
+        return $this->schools[$categoryid];
+    }
+
+    private function category_ids(int $categoryid, bool $university = false): array {
+        $this->school($categoryid);
+        return $university ? array_keys($this->roots) : array_keys($this->roots, $categoryid, true);
     }
 
     /**
-     * Calculate recent activity status from site-level last access.
-     *
-     * This is an approximate online indicator, not a live connection check.
-     *
-     * @param int $lastaccess Unix timestamp.
-     * @return string
+     * Enabled enrolments, restricted to the supplied category IDs.
+     * Keep historical enabled enrolments and deduplicate users/courses in reports.
      */
-    private function online_status(int $lastaccess): string
-    {
-        if ($lastaccess <= 0) {
-            return 'Never';
-        }
+    private function enrolments(array $ids, array $roles, bool $people = false): array {
+        global $CFG;
+        [$catsql, $params] = $this->db->get_in_or_equal($ids, SQL_PARAMS_NAMED, 'cat');
+        [$rolesql, $roleparams] = $this->db->get_in_or_equal($roles, SQL_PARAMS_NAMED, 'role');
+        $params += $roleparams + ['siteid' => SITEID, 'guest' => (int)$CFG->siteguest, 'ctx' => CONTEXT_SYSTEM];
 
-        return (time() - $lastaccess) <= 300
-            ? 'Online'
-            : 'Offline';
+        $sql = "FROM {course} c
+                JOIN {enrol} e ON e.courseid = c.id AND e.status = 0
+                JOIN {user_enrolments} ue ON ue.enrolid = e.id AND ue.status = 0
+                JOIN {user} u ON u.id = ue.userid
+                JOIN {role_assignments} ra ON ra.userid = u.id
+                JOIN {context} ctx ON ctx.id = ra.contextid
+                JOIN {role} r ON r.id = ra.roleid
+               WHERE c.category $catsql AND c.visible = 1 AND c.id <> :siteid
+                 AND ctx.contextlevel = :ctx AND r.shortname $rolesql
+                 AND u.deleted = 0 AND u.suspended = 0 AND u.id <> :guest";
+        if ($people) {
+            $sql .= ' AND c.fullname <> :tutorial';
+            $params['tutorial'] = self::TUTORIAL;
+        }
+        return [$sql, $params];
+    }
+
+    /** University staff directories include all configured institutions. */
+    private function directory_institutions(int $categoryid, array $roles): array {
+        $code = $this->school($categoryid);
+        $universitywide = $code === 'GSFCU' && !array_diff($roles, ['visiting', 'lab']);
+        return $universitywide ? array_values(self::SCHOOL_MAP) : [$code];
     }
 
     /**
-     * Format a last-access timestamp.
-     *
-     * @param int $lastaccess Unix timestamp.
-     * @return string
+     * Institution-wide membership using existing system-level roles.
+     * There is no course enrolment or academic-period condition in this query.
      */
-    private function format_lastaccess(int $lastaccess): string
-    {
-        if ($lastaccess <= 0) {
-            return 'Never';
+    private function directory_members(int $categoryid, array $roles): array {
+        global $CFG;
+        [$rolesql, $roleparams] = $this->db->get_in_or_equal(
+            $roles, SQL_PARAMS_NAMED, 'memberrole'
+        );
+        [$instsql, $instparams] = $this->db->get_in_or_equal(
+            $this->directory_institutions($categoryid, $roles), SQL_PARAMS_NAMED, 'memberinst'
+        );
+        $sql = "FROM {user} u
+                JOIN {role_assignments} ra ON ra.userid = u.id
+                JOIN {context} ctx ON ctx.id = ra.contextid
+                JOIN {role} r ON r.id = ra.roleid
+               WHERE ctx.contextlevel = :memberctx
+                 AND r.shortname $rolesql
+                 AND u.institution $instsql
+                 AND u.deleted = 0 AND u.suspended = 0 AND u.id <> :memberguest";
+        return [$sql, $roleparams + $instparams + [
+            'memberctx' => CONTEXT_SYSTEM, 'memberguest' => (int)$CFG->siteguest,
+        ]];
+    }
+
+    /** Courses belonging to a directory are still restricted to the selected term. */
+    private function directory_scope(int $categoryid, array $roles): array {
+        $code = $this->school($categoryid);
+        $universitywide = $code === 'GSFCU' && !array_diff($roles, ['visiting', 'lab']);
+        $ids = $this->category_ids($categoryid, $universitywide);
+        [$sql, $params] = $this->enrolments($ids, $roles, true);
+        [$instsql, $instparams] = $this->db->get_in_or_equal(
+            $this->directory_institutions($categoryid, $roles), SQL_PARAMS_NAMED, 'inst'
+        );
+        return [$sql . " AND u.institution $instsql", $params + $instparams];
+    }
+
+    /** Include courses with zero enrolments, using two queries for the selected term. */
+    private function course_counts(): array {
+        if ($this->counts !== null) {
+            return $this->counts;
+        }
+        if (!$this->roots) {
+            return $this->counts = [];
+        }
+        $ids = array_keys($this->roots);
+        [$catsql, $params] = $this->db->get_in_or_equal($ids, SQL_PARAMS_NAMED, 'cat');
+        $courses = $this->db->get_records_sql(
+            "SELECT c.id, c.category FROM {course} c
+              WHERE c.category $catsql AND c.visible = 1 AND c.id <> :siteid",
+            $params + ['siteid' => SITEID]
+        );
+
+        [$sql, $params] = $this->enrolments($ids, array_values(self::ROLES));
+        $totals = $this->db->get_records_sql(
+            "SELECT c.id,
+                    COUNT(DISTINCT CASE WHEN r.shortname = :student THEN u.id END) AS students,
+                    COUNT(DISTINCT CASE WHEN r.shortname <> :nonstaff THEN u.id END) AS staff
+               $sql GROUP BY c.id",
+            $params + ['student' => self::ROLES['students'], 'nonstaff' => self::ROLES['students']]
+        );
+
+        $this->counts = [];
+        foreach ($courses as $course) {
+            $id = (int)$course->id;
+            $students = (int)($totals[$id]->students ?? 0);
+            $staff = (int)($totals[$id]->staff ?? 0);
+            $this->counts[$id] = [
+                'root' => $this->roots[$course->category],
+                'students' => $students,
+                'staff' => $staff,
+                'active' => $students >= 5 && $staff >= 1,
+            ];
+        }
+        return $this->counts;
+    }
+
+    /** People totals are institution-wide. Course totals use the current semester. */
+    public function get_dashboard(): array {
+        $cards = [];
+        foreach ($this->schools as $id => $code) {
+            $university = $code === 'GSFCU';
+            [$first, $second] = $university ? ['visitingFaculty', 'labInstructors'] : ['students', 'teachers'];
+            [$sql, $params] = $this->directory_members($id, [self::ROLES[$first], self::ROLES[$second]]);
+            $row = $this->db->get_record_sql(
+                "SELECT COUNT(DISTINCT CASE WHEN r.shortname = :rolea THEN u.id END) AS counta,
+                        COUNT(DISTINCT CASE WHEN r.shortname = :roleb THEN u.id END) AS countb
+                   $sql",
+                $params + ['rolea' => self::ROLES[$first], 'roleb' => self::ROLES[$second]]
+            );
+
+            $cards[$id] = [
+                'id' => $id, 'categoryId' => $id, 'semesterId' => $this->semesterid,
+                'academicYearId' => $this->yearid, 'type' => $university ? 'university' : 'school',
+                'icon' => self::ICONS[$code], 'shortname' => $code, 'institution' => $code,
+                'name' => self::SCHOOL_NAMES[$code], 'courses' => 0, 'activeCourses' => 0,
+                $first => (int)$row->counta, $second => (int)$row->countb,
+            ];
+        }
+        foreach ($this->course_counts() as $count) {
+            $cards[$count['root']]['courses']++;
+            $cards[$count['root']]['activeCourses'] += (int)$count['active'];
+        }
+        return [
+            'academicYears' => $this->years, 'yearid' => $this->yearid, 'semesterid' => $this->semesterid,
+            'schools' => array_values($cards), 'generatedAt' => time(),
+        ];
+    }
+
+    /** Initial rendering and AJAX navigation share validated route handling. */
+    public function get_view(int $categoryid = 0, string $metric = '', int $userid = 0): array {
+        $records = [];
+        if ($categoryid || $metric !== '' || $userid) {
+            $school = $this->school($categoryid);
+            if ($userid) {
+                $records = $this->get_profile($categoryid, $metric, $userid);
+            } else if ($metric !== '') {
+                $records = $this->get_metric_details($school, $metric, $categoryid);
+            }
+        }
+        return $this->get_dashboard() + [
+            'categoryid' => $categoryid, 'metric' => $metric, 'userid' => $userid, 'records' => $records,
+        ];
+    }
+
+    /**
+     * Institution-wide people, with a semester-specific course count per person.
+     * The left join keeps users with no enrolments in the current term.
+     */
+    public function get_people(string $metric, int $categoryid, int $userid = 0, bool $legacy = false): array {
+        $roles = match ($metric) {
+            'staff' => self::STAFF,
+            'students', 'teachers', 'visitingFaculty', 'labInstructors' => [self::ROLES[$metric]],
+            default => throw new \invalid_parameter_exception('Unknown people metric.'),
+        };
+
+        [$membersql, $memberparams] = $this->directory_members($categoryid, $roles);
+        [$coursesql, $courseparams] = $this->directory_scope($categoryid, $roles);
+
+        if ($userid > 0) {
+            $membersql .= ' AND u.id = :profileid';
+            $memberparams['profileid'] = $userid;
+        }
+        $users = $this->db->get_records_sql(
+            "SELECT p.id, p.username, p.firstname, p.lastname, p.firstnamephonetic, p.lastnamephonetic,
+                    p.middlename, p.alternatename, p.email, p.department, p.idnumber, p.institution,
+                    p.lastaccess, COALESCE(enrolled.coursecount, 0) AS coursecount
+               FROM {user} p
+               JOIN (SELECT DISTINCT u.id $membersql) members ON members.id = p.id
+          LEFT JOIN (SELECT u.id, COUNT(DISTINCT c.id) AS coursecount $coursesql GROUP BY u.id) enrolled
+                 ON enrolled.id = p.id
+           ORDER BY p.lastname, p.firstname, p.id",
+            $memberparams + $courseparams
+        );
+
+        $rows = [];
+        $student = $metric === 'students';
+        foreach ($users as $user) {
+            $access = (int)$user->lastaccess;
+            $online = $access > 0 && time() - $access <= 300;
+            $person = [
+                'id' => (int)$user->id, 'username' => $user->username,
+                'enrollmentNo' => $student ? $user->username : '', 'fullname' => fullname($user),
+                'email' => (string)$user->email, 'department' => (string)$user->department,
+                'idnumber' => (string)$user->idnumber, 'designation' => $student ? '' : (string)$user->idnumber,
+                'institution' => (string)$user->institution, 'courseCount' => (int)$user->coursecount,
+                'online' => $online, 'lastAccess' => $access ?: null,
+            ];
+            if ($legacy) {
+                $person += [
+                    'batchOrDesignation' => (string)$user->idnumber, 'batch' => $student ? (string)$user->idnumber : '',
+                    'school' => $this->categories[$categoryid]->name, 'courses' => (int)$user->coursecount,
+                    'status' => $online ? 'Online' : ($access ? 'Offline' : 'Never'),
+                    'lastaccessraw' => $access, 'lastaccess' => $access ? userdate($access) : 'Never',
+                ];
+            }
+            $rows[] = $person;
+        }
+        return $rows;
+    }
+
+    public function get_metric_details(string $school, string $metric, int $categoryid): array {
+        $code = $this->school($categoryid);
+        if ($code !== $school) {
+            throw new \invalid_parameter_exception('School and category do not match.');
+        }
+        if (in_array($metric, ['courses', 'activeCourses'], true)) {
+            return ['courses' => $this->courses($categoryid, $metric), 'users' => []];
+        }
+        $this->validate_metric($code, $metric);
+        return ['courses' => [], 'users' => $this->get_people($metric, $categoryid)];
+    }
+
+    private function validate_metric(string $code, string $metric): void {
+        $allowed = $code === 'GSFCU' ? ['visitingFaculty', 'labInstructors'] : ['students', 'teachers'];
+        if (!in_array($metric, $allowed, true)) {
+            throw new \invalid_parameter_exception('Invalid directory for this school.');
+        }
+    }
+
+    public function get_profile(int $categoryid, string $metric, int $userid): array {
+        $this->validate_metric($this->school($categoryid), $metric);
+        if ($userid < 1) {
+            throw new \invalid_parameter_exception('Invalid user.');
+        }
+        $people = $this->get_people($metric, $categoryid, $userid);
+        if (!$people) {
+            throw new \invalid_parameter_exception('User outside the selected directory.');
+        }
+        return ['user' => $people[0], 'courses' => $this->courses($categoryid, $metric, $userid)];
+    }
+
+    private function path(int $categoryid): string {
+        if (!isset($this->paths[$categoryid])) {
+            $parts = [];
+            $id = $categoryid;
+            while ($id && isset($this->categories[$id])) {
+                $row = $this->categories[$id];
+                array_unshift($parts, self::plain(format_string($row->name)));
+                $id = (int)$row->parent;
+            }
+            $this->paths[$categoryid] = implode(' / ', $parts);
+        }
+        return $this->paths[$categoryid];
+    }
+
+    /** Fetch records in batches. Profile courses remain year-and-semester specific. */
+    private function courses(int $categoryid, string $metric, int $userid = 0): array {
+        if ($userid) {
+            [$sql, $params] = $this->directory_scope($categoryid, [self::ROLES[$metric]]);
+            $params += ['person' => $userid, 'accessuser' => $userid];
+            $sql = "SELECT c.id, c.category, c.fullname, c.shortname, ula.timeaccess
+                      FROM {course} c
+                      JOIN (SELECT DISTINCT c.id $sql AND u.id = :person) enrolled ON enrolled.id = c.id
+                 LEFT JOIN {user_lastaccess} ula ON ula.courseid = c.id AND ula.userid = :accessuser";
+        } else {
+            [$catsql, $params] = $this->db->get_in_or_equal(
+                $this->category_ids($categoryid), SQL_PARAMS_NAMED, 'cat'
+            );
+            $params['siteid'] = SITEID;
+            $sql = "SELECT c.id, c.category, c.fullname, c.shortname FROM {course} c
+                     WHERE c.category $catsql AND c.visible = 1 AND c.id <> :siteid";
         }
 
-        return userdate($lastaccess);
+        $courses = $this->db->get_records_sql($sql . ' ORDER BY c.fullname, c.id', $params);
+        $counts = $metric === 'students' ? [] : $this->course_counts();
+        if ($metric === 'activeCourses') {
+            $courses = array_filter($courses, static fn($c) => !empty($counts[$c->id]['active']));
+        }
+
+        $names = $activities = [];
+        foreach (array_chunk(array_keys($courses), 500) as $chunk) {
+            [$insql, $params] = $this->db->get_in_or_equal($chunk, SQL_PARAMS_NAMED, 'cid');
+            if (!$userid || $metric === 'students') {
+                global $CFG;
+                [$rolesql, $roleparams] = $this->db->get_in_or_equal(self::STAFF, SQL_PARAMS_NAMED, 'staff');
+                $records = $this->db->get_recordset_sql(
+                    "SELECT DISTINCT e.courseid, u.id, u.firstname, u.lastname, u.firstnamephonetic,
+                            u.lastnamephonetic, u.middlename, u.alternatename
+                       FROM {enrol} e
+                       JOIN {user_enrolments} ue ON ue.enrolid = e.id
+                       JOIN {user} u ON u.id = ue.userid
+                       JOIN {role_assignments} ra ON ra.userid = u.id
+                       JOIN {context} ctx ON ctx.id = ra.contextid
+                       JOIN {role} r ON r.id = ra.roleid
+                      WHERE e.courseid $insql AND e.status = 0 AND ue.status = 0
+                        AND ctx.contextlevel = :ctx AND r.shortname $rolesql
+                        AND u.deleted = 0 AND u.suspended = 0 AND u.id <> :guest
+                   ORDER BY u.lastname, u.firstname, u.id",
+                    $params + $roleparams + ['ctx' => CONTEXT_SYSTEM, 'guest' => (int)$CFG->siteguest]
+                );
+                foreach ($records as $person) {
+                    $names[$person->courseid][] = fullname($person);
+                }
+                $records->close();
+            }
+            if ($metric !== 'students') {
+                $records = $this->db->get_recordset_sql(
+                    "SELECT cm.course, m.name, COUNT(cm.id) AS total
+                       FROM {course_modules} cm JOIN {modules} m ON m.id = cm.module
+                      WHERE cm.course $insql AND cm.visible = 1 AND cm.deletioninprogress = 0
+                   GROUP BY cm.course, m.name ORDER BY m.name",
+                    $params
+                );
+                foreach ($records as $item) {
+                    $activities[$item->course][$item->name] = (int)$item->total;
+                }
+                $records->close();
+            }
+        }
+
+        $rows = [];
+        foreach ($courses as $course) {
+            $id = (int)$course->id;
+            $access = (int)($course->timeaccess ?? 0);
+            $row = [
+                'id' => $id, 'fullname' => self::plain(format_string($course->fullname)),
+                'shortname' => $course->shortname, 'categoryPath' => $this->path((int)$course->category),
+                'categoryid' => (int)$course->category,
+                'teachers' => $names[$id] ?? [], 'studentCount' => $counts[$id]['students'] ?? 0,
+                'activities' => $activities[$id] ?? [], 'lastAccess' => $access ?: null,
+                'visible' => true, 'url' => (new \moodle_url('/course/view.php', ['id' => $id]))->out(false),
+            ];
+            if ($userid) {
+                $row['lastaccess'] = $access ? userdate($access) : 'Never';
+                $row['lastaccessraw'] = $access;
+                if ($metric !== 'students') {
+                    $row['activitiesResources'] = array_sum($row['activities']);
+                    $row['breakdown'] = $row['activities'];
+                    $row['students'] = $row['studentCount'];
+                } else {
+                    unset($row['studentCount'], $row['activities']);
+                }
+            }
+            $rows[] = $row;
+        }
+        return $rows;
     }
 }

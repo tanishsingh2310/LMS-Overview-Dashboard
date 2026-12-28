@@ -1,14 +1,18 @@
-
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.jsx";
+import { writeRoute } from "./api/dashboardApi";
 
-const rootElement = document.getElementById("root");
+const root = document.getElementById("root");
+const payload = document.getElementById("lp-initial");
 
-if (rootElement) {
-  createRoot(rootElement).render(
+if (root && payload) {
+  const initial = JSON.parse(payload.textContent);
+  payload.remove();
+  writeRoute(initial, "replace");
+  createRoot(root).render(
     <StrictMode>
-      <App />
+      <App initial={initial} />
     </StrictMode>
   );
 }
