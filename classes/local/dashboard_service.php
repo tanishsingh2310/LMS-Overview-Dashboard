@@ -39,6 +39,46 @@ class dashboard_service {
 
     private const STAFF = ['faculty', 'visiting', 'lab'];
     private const TUTORIAL = 'LearningPlex Tutorials';
+
+    /** Friendly display names for common activities and resources. */
+    private const ACTIVITY_LABELS = [
+        'assign' => 'Assignment',
+        'assignment' => 'Assignment (Legacy)',
+        'attendance' => 'Attendance',
+        'book' => 'Book (Multi-page Resource)',
+        'chat' => 'Live Chat',
+        'choice' => 'Choice (Poll)',
+        'data' => 'Database Activity',
+        'feedback' => 'Feedback',
+        'folder' => 'Folder',
+        'forum' => 'Discussion Forum',
+        'glossary' => 'Glossary',
+        'h5pactivity' => 'H5P Interactive Content',
+        'hvp' => 'H5P Interactive Content (Legacy)',
+        'imscp' => 'IMS Content Package',
+        'label' => 'Text and Media Area',
+        'lesson' => 'Lesson',
+        'lti' => 'External Learning Tool',
+        'page' => 'Content Page',
+        'qbank' => 'Question Bank',
+        'quiz' => 'Quiz',
+        'resource' => 'File / Document',
+        'scorm' => 'SCORM Learning Package',
+        'survey' => 'Survey',
+        'url' => 'Web Link (URL)',
+        'vpl' => 'Virtual Programming Lab (VPL)',
+        'wiki' => 'Collaborative Wiki',
+        'workshop' => 'Workshop (Peer Assessment)',
+        'bigbluebuttonbn' => 'BigBlueButton Virtual Classroom',
+        'customcert' => 'Certificate',
+        'scheduler' => 'Appointment Scheduler',
+        'questionnaire' => 'Questionnaire',
+        'checklist' => 'Checklist',
+        'hotpot' => 'Hot Potatoes Exercise',
+        'game' => 'Learning Game',
+        'journal' => 'Journal',
+        'subsection' => 'Course Subsection',
+    ];
     private $db;
     private array $categories;
     private array $years = [];
@@ -394,6 +434,41 @@ class dashboard_service {
         return $this->paths[$categoryid];
     }
 
+    /**
+     * Convert module identifiers to readable labels for report display.
+     * Third-party modules use their installed language-pack name when available.
+     */
+    private function activity_label(string $module): string {
+        if (isset(self::ACTIVITY_LABELS[$module])) {
+            return self::ACTIVITY_LABELS[$module];
+        }
+
+        if (preg_match('/^[a-z][a-z0-9_]*$/', $module)) {
+            $component = 'mod_' . $module;
+            if (get_string_manager()->string_exists('modulename', $component)) {
+                $label = self::plain(get_string('modulename', $component));
+                if ($label !== '') {
+                    return $label;
+                }
+            }
+        }
+
+        // Keep unknown modules visible even if no name is available.
+        return ucwords(str_replace(['_', '-'], ' ', $module));
+    }
+
+    /** Format the visible activity labels without changing the underlying totals. */
+    private function activity_display_counts(array $counts): array {
+        $result = [];
+        foreach ($counts as $module => $count) {
+            $label = $this->activity_label((string)$module);
+            // Distinct module types may share a display name. Preserve both counts.
+            $result[$label] = ($result[$label] ?? 0) + (int)$count;
+        }
+        ksort($result, SORT_NATURAL | SORT_FLAG_CASE);
+        return $result;
+    }
+
     /** Fetch records in batches. Profile courses remain year-and-semester specific. */
     private function courses(int $categoryid, string $metric, int $userid = 0): array {
         if ($userid) {
@@ -468,7 +543,7 @@ class dashboard_service {
                 'shortname' => $course->shortname, 'categoryPath' => $this->path((int)$course->category),
                 'categoryid' => (int)$course->category,
                 'teachers' => $names[$id] ?? [], 'studentCount' => $counts[$id]['students'] ?? 0,
-                'activities' => $activities[$id] ?? [], 'lastAccess' => $access ?: null,
+                'activities' => $this->activity_display_counts($activities[$id] ?? []), 'lastAccess' => $access ?: null,
                 'visible' => true, 'url' => (new \moodle_url('/course/view.php', ['id' => $id]))->out(false),
             ];
             if ($userid) {
@@ -476,7 +551,7 @@ class dashboard_service {
                 $row['lastaccessraw'] = $access;
                 if ($metric !== 'students') {
                     $row['activitiesResources'] = array_sum($row['activities']);
-                    $row['breakdown'] = $row['activities'];
+                    $row['breakdown'] = $activities[$id] ?? [];
                     $row['students'] = $row['studentCount'];
                 } else {
                     unset($row['studentCount'], $row['activities']);
