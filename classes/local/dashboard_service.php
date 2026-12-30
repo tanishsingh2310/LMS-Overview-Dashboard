@@ -234,16 +234,52 @@ class dashboard_service {
     }
 
     /** Courses belonging to a directory are still restricted to the selected term. */
-    private function directory_scope(int $categoryid, array $roles): array {
-        $code = $this->school($categoryid);
-        $universitywide = $code === 'GSFCU' && !array_diff($roles, ['visiting', 'lab']);
-        $ids = $this->category_ids($categoryid, $universitywide);
-        [$sql, $params] = $this->enrolments($ids, $roles, true);
-        [$instsql, $instparams] = $this->db->get_in_or_equal(
-            $this->directory_institutions($categoryid, $roles), SQL_PARAMS_NAMED, 'inst'
-        );
-        return [$sql . " AND u.institution $instsql", $params + $instparams];
-    }
+    
+/**
+ * Return enrolled courses within the selected
+ * academic year and semester.
+ *
+ * Faculty can teach across multiple schools.
+ * Students remain restricted to their home school.
+ */
+private function directory_scope(
+    int $categoryid,
+    array $roles
+): array {
+    $code = $this->school($categoryid);
+
+    $isfaculty = in_array('faculty', $roles, true);
+
+    $isuniversitystaff = $code === 'GSFCU'
+        && !array_diff($roles, ['visiting', 'lab']);
+
+    // Faculty course assignments can span all schools
+    // within the selected academic year and semester.
+    $universitywide = $isfaculty || $isuniversitystaff;
+
+    $ids = $this->category_ids(
+        $categoryid,
+        $universitywide
+    );
+
+    [$sql, $params] = $this->enrolments(
+        $ids,
+        $roles,
+        true
+    );
+
+    [$instsql, $instparams] = $this->db->get_in_or_equal(
+        $this->directory_institutions($categoryid, $roles),
+        SQL_PARAMS_NAMED,
+        'inst'
+    );
+
+    return [
+        $sql . " AND u.institution $instsql",
+        $params + $instparams,
+    ];
+}
+
 
     /** Include courses with zero enrolments, using two queries for the selected term. */
     private function course_counts(): array {
